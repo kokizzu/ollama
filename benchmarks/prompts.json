@@ -1,0 +1,28 @@
+[
+  {
+    "name": "coding",
+    "prompt": "Write Python code only. Define normalize_scores(values), which accepts a list of nonnegative numbers and returns each value divided by the maximum. Return a list of zeros when the maximum is zero. Do not use imports or markdown fences.",
+    "check": "python_ast",
+    "num_predict": 128
+  },
+  {
+    "name": "json",
+    "prompt": "Return one JSON object and no other text with exactly these fields: ok (true), count (3), items ([\"cedar\",\"maple\",\"birch\"]).",
+    "check": "json_schema",
+    "format": "json",
+    "num_predict": 96
+  },
+  {
+    "name": "prose",
+    "prompt": "In two concise paragraphs, explain how source control helps a software team coordinate changes and recover from mistakes.",
+    "check": "prose",
+    "num_predict": 128
+  },
+  {
+    "name": "long_context",
+    "prompt": "Use the following project records to answer the question.\n",
+    "check": "long_context_marker",
+    "long_context_repetitions": 120,
+    "num_predict": 32
+  }
+]
