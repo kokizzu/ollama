@@ -1,0 +1,305 @@
+#!/bin/sh
+
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+baseline_commit=1abe35e6e6e777e858bbfbba283667ee8d516801
+baseline_dir="$repo_root/build/bench/upstream-baseline"
+baseline_source="$baseline_dir/source"
+baseline_source_stage="$baseline_dir/source.stage"
+baseline_archive="$baseline_dir/upstream-baseline.tar"
+baseline_marker="$baseline_dir/source.commit"
+gocache_dir=${OLLAMA_BENCH_GOCACHE:-"$baseline_dir/go-cache"}
+shader_tool_dir="$baseline_dir/tool-bin"
+spirv_headers_source="$baseline_dir/_deps/spirv-headers-src"
+spirv_headers_build="$baseline_dir/spirv-headers-build"
+spirv_headers_prefix="$baseline_dir/spirv-headers"
+shader_generator_source="$baseline_dir/_deps/llama_cpp-src/ggml/src/ggml-vulkan/vulkan-shaders"
+shader_generator_build="$baseline_dir/llama-server-vulkan/_deps/llama_cpp-build/ggml/src/ggml-vulkan/vulkan-shaders-gen-prefix/src/vulkan-shaders-gen-build"
+spirv_headers_tag=vulkan-sdk-1.3.280
+spirv_headers_commit=8b246ff75c6615ba4532fe4fde20f1be090c3764
+jobs=${OLLAMA_BENCH_BUILD_JOBS:-8}
+cmake_bin=${OLLAMA_BENCH_CMAKE_BIN:-}
+stage=${1:-}
+variant=${2:-}
+probe_variant=${3:-arange}
+timed_stage=
+timed_start_epoch=
+timed_start_utc=
+
+report_timing_failure() {
+	status=$?
+	if [ "$status" -ne 0 ] && [ -n "$timed_stage" ]; then
+		failed_epoch=$(date +%s)
+		failed_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		printf '%s=failure\n' "$timed_stage" >&2
+		printf 'start_utc=%s\n' "$timed_start_utc" >&2
+		printf 'end_utc=%s\n' "$failed_utc" >&2
+		printf 'elapsed_seconds=%s\n' "$((failed_epoch - timed_start_epoch))" >&2
+	fi
+}
+trap report_timing_failure EXIT
+
+if [ -z "$cmake_bin" ]; then
+	if [ -x /usr/bin/cmake ]; then
+		cmake_bin=/usr/bin/cmake
+	else
+		cmake_bin=$(command -v cmake)
+	fi
+fi
+
+if [ "$variant" != "baseline" ]; then
+	printf 'usage: %s {plan|probe-vulkan|verify-baseline|build|build-vulkan} baseline\n' "$0" >&2
+	exit 2
+fi
+
+source_commit=$baseline_commit
+source_ref=origin/main
+llama_cpp_version=$(git -C "$repo_root" show "$baseline_commit:LLAMA_CPP_VERSION")
+
+prepare_baseline_source() {
+	if [ -f "$baseline_marker" ]; then
+		marker_commit=$(cat "$baseline_marker")
+		if [ "$marker_commit" != "$baseline_commit" ]; then
+			printf 'baseline source marker mismatch: %s\n' "$baseline_marker" >&2
+			exit 1
+		fi
+		if [ ! -f "$baseline_source/CMakeLists.txt" ]; then
+			printf 'verified baseline source is missing: %s\n' "$baseline_source" >&2
+			exit 1
+		fi
+		return
+	fi
+	if [ -e "$baseline_source" ] || [ -e "$baseline_source_stage" ]; then
+		printf 'baseline source path exists without a verified marker: %s\n' "$baseline_source" >&2
+		exit 1
+	fi
+	mkdir -p "$baseline_dir"
+	if [ ! -f "$baseline_archive" ]; then
+		git -C "$repo_root" archive --format=tar "$baseline_commit" > "$baseline_archive"
+	fi
+	tar -tf "$baseline_archive" >/dev/null
+	mkdir -p "$baseline_source_stage"
+	tar -xf "$baseline_archive" -C "$baseline_source_stage"
+	if [ ! -f "$baseline_source_stage/CMakeLists.txt" ] || [ ! -f "$baseline_source_stage/LLAMA_CPP_VERSION" ]; then
+		printf 'upstream source archive is incomplete: %s\n' "$baseline_archive" >&2
+		exit 1
+	fi
+	mv "$baseline_source_stage" "$baseline_source"
+	printf '%s\n' "$baseline_commit" > "$baseline_marker"
+}
+
+configure_baseline() {
+	"$cmake_bin" -S "$baseline_source" -B "$baseline_dir" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DOLLAMA_LLAMA_BACKENDS=vulkan \
+		-DOLLAMA_GO_OUTPUT="$baseline_dir/ollama"
+}
+
+prepare_shader_compiler() {
+	if [ -x /usr/bin/glslc ]; then
+		return
+	fi
+	if [ ! -x /usr/bin/glslangValidator ]; then
+		printf 'Vulkan build requires glslc or glslangValidator\n' >&2
+		exit 1
+	fi
+
+	mkdir -p "$shader_tool_dir"
+	cat > "$shader_tool_dir/glslc" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+
+args=(-V)
+source_file=
+output_file=
+dep_file=
+while (($#)); do
+	case "$1" in
+		-fshader-stage=compute) args+=(-S comp) ;;
+		--target-env=*) args+=(--target-env "${1#*=}") ;;
+		-o)
+			shift
+			output_file=$1
+			if [[ "$output_file" == "-" ]]; then
+				args+=(-o /dev/null)
+			else
+				args+=(-o "$output_file")
+			fi
+			;;
+		-O) args+=(-Os) ;;
+		-MD) ;;
+		-MF)
+			shift
+			dep_file=$1
+			;;
+		*)
+			if [[ "$1" != -* ]]; then
+				source_file=$1
+			else
+				args+=("$1")
+			fi
+			;;
+	esac
+	shift
+done
+
+source_dir=${source_file%/*}
+args+=("-I$source_dir")
+wrapper_dir=${0%/*}
+source_temp=$(mktemp "$wrapper_dir/glslang.XXXXXX")
+compiler_log=$(mktemp "$wrapper_dir/glslang-log.XXXXXX")
+trap 'rm -f -- "$source_temp" "$compiler_log"' EXIT
+awk 'NR == 1 { print; print "#extension GL_GOOGLE_include_directive : require"; next } { print }' "$source_file" > "$source_temp"
+args+=("$source_temp")
+if /usr/bin/glslangValidator "${args[@]}" > "$compiler_log" 2>&1; then
+	cat "$compiler_log"
+else
+	cat "$compiler_log" >&2
+	exit 1
+fi
+if [[ -n "$dep_file" ]]; then
+	printf '%s: %s\n' "$output_file" "$source_file" > "$dep_file"
+fi
+EOF
+	chmod 0755 "$shader_tool_dir/glslc"
+}
+
+prepare_spirv_headers() {
+	if [ ! -d "$spirv_headers_source/.git" ]; then
+		mkdir -p "$(dirname "$spirv_headers_source")"
+		git clone --depth=1 --branch "$spirv_headers_tag" \
+			https://github.com/KhronosGroup/SPIRV-Headers.git "$spirv_headers_source"
+	fi
+	actual_commit=$(git -C "$spirv_headers_source" rev-parse HEAD)
+	if [ "$actual_commit" != "$spirv_headers_commit" ]; then
+		printf 'SPIRV-Headers revision mismatch: got %s, expected %s\n' "$actual_commit" "$spirv_headers_commit" >&2
+		exit 1
+	fi
+	if [ -f "$spirv_headers_prefix/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ]; then
+		return
+	fi
+	"$cmake_bin" -S "$spirv_headers_source" -B "$spirv_headers_build" \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX="$spirv_headers_prefix" \
+		-DSPIRV_HEADERS_ENABLE_TESTS=OFF
+	"$cmake_bin" --build "$spirv_headers_build" --parallel "$jobs"
+	"$cmake_bin" --install "$spirv_headers_build"
+}
+
+reset_shader_feature_cache() {
+	if [ -f "$shader_generator_build/CMakeCache.txt" ] && rg -q \
+		'^GGML_VULKAN_(COOPMAT2_DECODE_VECTOR|INTEGER_DOT|BFLOAT16|FLOAT_E2M1|FLOAT_E4M3)_GLSLC_SUPPORT:.*=ON$' \
+		"$shader_generator_build/CMakeCache.txt"; then
+		"$cmake_bin" -S "$shader_generator_source" -B "$shader_generator_build" \
+			-U 'GGML_VULKAN_*_GLSLC_SUPPORT'
+	fi
+}
+
+build_with_shader_path() {
+	PATH="$shader_tool_dir:$PATH" \
+	CMAKE_PREFIX_PATH="$spirv_headers_prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" \
+	CPATH="$spirv_headers_prefix/include${CPATH:+:$CPATH}" \
+	GOCACHE="$gocache_dir" "$@"
+}
+
+case "$stage" in
+plan)
+	printf 'source_ref=%s (frozen snapshot)\n' "$source_ref"
+	printf 'source_commit=%s\n' "$source_commit"
+	printf 'llama_cpp_version=%s\n' "$llama_cpp_version"
+	printf 'backend=vulkan (RADV expected at runtime)\n'
+	printf 'cmake_executable=%s\n' "$cmake_bin"
+	"$cmake_bin" --version
+	printf 'baseline_source=%s\n' "$baseline_source"
+	printf 'baseline_archive_commit=%s\n' "$baseline_commit"
+	printf 'spirv_headers_tag=%s\n' "$spirv_headers_tag"
+	printf 'spirv_headers_commit=%s\n' "$spirv_headers_commit"
+	printf 'build_dir=%s\n' "$baseline_dir"
+	printf 'go_cache=%s\n' "$gocache_dir"
+	printf 'go_binary=%s/ollama\n' "$baseline_dir"
+	printf 'reproduce_build=make -s bench-build-baseline\n'
+	printf 'reproduce_vulkan=make -s bench-build-baseline-vulkan\n'
+	printf 'system_install=none\n'
+	;;
+probe-vulkan)
+	prepare_shader_compiler
+	case "$probe_variant" in
+		arange)
+			"$shader_tool_dir/glslc" \
+				-fshader-stage=compute --target-env=vulkan1.2 \
+				"$baseline_dir/_deps/llama_cpp-src/ggml/src/ggml-vulkan/vulkan-shaders/arange.comp" \
+				-o /dev/null -O -DA_TYPE=float -DD_TYPE=float -DFLOAT_TYPE=float
+			;;
+		flash)
+			"$shader_tool_dir/glslc" \
+				-fshader-stage=compute --target-env=vulkan1.2 \
+				"$baseline_dir/_deps/llama_cpp-src/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp" \
+				-o /dev/null -O -DACC_TYPE=float -DACC_TYPEV2=vec2 -DACC_TYPEV4=vec4 \
+				-DDATA_A_IQ4_NL=1 -DD_TYPE=float -DD_TYPEV4=vec4 -DFA_MMQ_MIXED=1 \
+				-DFLOAT_TYPE=float -DFLOAT_TYPEV2=vec2 -DFLOAT_TYPEV4=vec4 -DMMQ=1 -DQ_TYPE=float
+			;;
+		*)
+			printf 'unknown Vulkan shader probe: %s\n' "$probe_variant" >&2
+			exit 2
+			;;
+	esac
+	;;
+	verify-baseline)
+		backend_library="$baseline_dir/lib/ollama/vulkan/libggml-vulkan.so"
+		server_binary="$baseline_dir/lib/ollama/llama-server"
+		if [ ! -x "$server_binary" ] || [ ! -f "$backend_library" ]; then
+			printf 'baseline llama-server or Vulkan backend is missing; run bench-build-baseline first\n' >&2
+			exit 1
+		fi
+		printf 'source_commit=%s\n' "$source_commit"
+		printf 'ggml_backend_path=%s\n' "$backend_library"
+		GGML_BACKEND_PATH="$backend_library" "$server_binary" --list-devices
+		;;
+build-vulkan)
+	timed_stage=vulkan_backend_build
+	timed_start_epoch=$(date +%s)
+	timed_start_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	prepare_baseline_source
+	configure_baseline
+	prepare_shader_compiler
+	prepare_spirv_headers
+	reset_shader_feature_cache
+	build_with_shader_path "$cmake_bin" --build "$baseline_dir" --target ollama-llama-server-vulkan --parallel "$jobs"
+	end_epoch=$(date +%s)
+	end_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	printf 'vulkan_backend_build=success\n'
+	printf 'start_utc=%s\n' "$timed_start_utc"
+	printf 'end_utc=%s\n' "$end_utc"
+	printf 'elapsed_seconds=%s\n' "$((end_epoch - timed_start_epoch))"
+	timed_stage=
+	;;
+build)
+	timed_stage=baseline_build
+	timed_start_epoch=$(date +%s)
+	timed_start_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	prepare_baseline_source
+	configure_baseline
+	prepare_shader_compiler
+	prepare_spirv_headers
+	reset_shader_feature_cache
+	build_with_shader_path "$cmake_bin" --build "$baseline_dir" --parallel "$jobs"
+	end_epoch=$(date +%s)
+	end_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	printf 'baseline_build=success\n'
+	printf 'source_ref=%s (frozen snapshot)\n' "$source_ref"
+	printf 'source_commit=%s\n' "$source_commit"
+	printf 'llama_cpp_version=%s\n' "$llama_cpp_version"
+	printf 'backend=vulkan\n'
+	printf 'start_utc=%s\n' "$timed_start_utc"
+	printf 'end_utc=%s\n' "$end_utc"
+	printf 'elapsed_seconds=%s\n' "$((end_epoch - timed_start_epoch))"
+	printf 'go_binary=%s/ollama\n' "$baseline_dir"
+	printf 'payload_dir=%s/lib/ollama\n' "$baseline_dir"
+	timed_stage=
+	;;
+*)
+	printf 'usage: %s {plan|probe-vulkan|verify-baseline|build|build-vulkan} baseline\n' "$0" >&2
+	exit 2
+	;;
+esac
