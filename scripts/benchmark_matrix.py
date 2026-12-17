@@ -405,18 +405,65 @@ def pss_bytes(pid: int) -> int:
     return 0
 
 
+def parse_proc_memory(meminfo: str, vmstat: str) -> dict[str, int | None]:
+    parsed: dict[str, int | None] = {
+        "mem_available_bytes": None,
+        "swap_free_bytes": None,
+        "swap_in_pages": None,
+        "swap_out_pages": None,
+    }
+    for line in meminfo.splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        if key not in {"MemAvailable", "SwapFree"}:
+            continue
+        try:
+            amount_kib = int(value.split()[0])
+        except (ValueError, IndexError):
+            continue
+        parsed["mem_available_bytes" if key == "MemAvailable" else "swap_free_bytes"] = amount_kib * 1024
+    for line in vmstat.splitlines():
+        fields = line.split()
+        if len(fields) != 2 or fields[0] not in {"pswpin", "pswpout"}:
+            continue
+        try:
+            amount = int(fields[1])
+        except ValueError:
+            continue
+        parsed["swap_in_pages" if fields[0] == "pswpin" else "swap_out_pages"] = amount
+    return parsed
+
+
+def system_memory_readings() -> dict[str, int | None]:
+    try:
+        meminfo = Path("/proc/meminfo").read_text()
+        vmstat = Path("/proc/vmstat").read_text()
+    except OSError:
+        return parse_proc_memory("", "")
+    return parse_proc_memory(meminfo, vmstat)
+
+
 class ResourceSampler:
     def __init__(self, pid: int):
         self.pid = pid
         self.stop_event = threading.Event()
-        self.samples: list[tuple[int | None, int | None, int | None, int]] = []
+        self.samples: list[dict[str, int | None]] = []
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def run(self) -> None:
         while not self.stop_event.is_set():
             busy, used, total = gpu_readings()
             ram = sum(pss_bytes(pid) for pid in process_tree(self.pid))
-            self.samples.append((busy, used, total, ram))
+            self.samples.append(
+                {
+                    "gpu_busy_percent": busy,
+                    "vram_used_bytes": used,
+                    "vram_total_bytes": total,
+                    "runner_ram_pss_bytes": ram,
+                    **system_memory_readings(),
+                }
+            )
             self.stop_event.wait(0.2)
 
     def start(self) -> None:
@@ -425,12 +472,20 @@ class ResourceSampler:
     def close(self) -> dict[str, Any]:
         self.stop_event.set()
         self.thread.join(timeout=2)
-        busy = [s[0] for s in self.samples if s[0] is not None]
-        vram = [s[1] for s in self.samples if s[1] is not None]
-        totals = [s[2] for s in self.samples if s[2] is not None]
-        ram = [s[3] for s in self.samples if s[3] > 0]
+        values = lambda key: [int(s[key]) for s in self.samples if isinstance(s.get(key), int)]
+        busy = values("gpu_busy_percent")
+        vram = values("vram_used_bytes")
+        totals = values("vram_total_bytes")
+        ram = [value for value in values("runner_ram_pss_bytes") if value > 0]
+        mem_available = values("mem_available_bytes")
+        swap_free = values("swap_free_bytes")
+        swap_in_pages = values("swap_in_pages")
+        swap_out_pages = values("swap_out_pages")
         baseline_busy = statistics.median(busy[:3]) if busy else None
         active_busy = busy[3:] if len(busy) > 3 else busy
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        swap_in_delta = max(0, swap_in_pages[-1] - swap_in_pages[0]) if len(swap_in_pages) > 1 else 0
+        swap_out_delta = max(0, swap_out_pages[-1] - swap_out_pages[0]) if len(swap_out_pages) > 1 else 0
         return {
             "gpu_busy_avg_percent": round(statistics.mean(active_busy), 2) if active_busy else None,
             "gpu_busy_peak_percent": max(busy) if busy else None,
@@ -441,6 +496,12 @@ class ResourceSampler:
             "vram_delta_bytes": max(vram) - vram[0] if vram else None,
             "vram_total_bytes": max(totals) if totals else None,
             "runner_ram_pss_peak_bytes": max(ram) if ram else None,
+            "system_mem_available_min_bytes": min(mem_available) if mem_available else None,
+            "swap_free_start_bytes": swap_free[0] if swap_free else None,
+            "swap_free_min_bytes": min(swap_free) if swap_free else None,
+            "swap_in_pages_delta": swap_in_delta if swap_in_pages else None,
+            "swap_out_pages_delta": swap_out_delta if swap_out_pages else None,
+            "swap_io_delta_bytes": (swap_in_delta + swap_out_delta) * page_size if swap_in_pages and swap_out_pages else None,
             "resource_sample_count": len(self.samples),
         }
 
@@ -750,18 +811,20 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             values = [gen, prefill, ttft, total]
             formatted = [f"{value:.2f}" if value is not None else "—" for value in values]
             lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {correct} |")
-        lines.extend(["", "| Variant | Outcome | VRAM peak MiB | VRAM delta MiB | RAM PSS peak MiB | Cache hit estimate | GPU/backend verification |", "|---|---|---:|---:|---:|---:|---|"])
+        lines.extend(["", "| Variant | Outcome | VRAM peak MiB | VRAM delta MiB | RAM PSS peak MiB | MemAvailable min MiB | Swap I/O MiB | Cache hit estimate | GPU/backend verification |", "|---|---|---:|---:|---:|---:|---:|---:|---|"])
         for (candidate, variant), items in sorted(session_group.items()):
             if candidate != model:
                 continue
             vram = median([float(item["vram_peak_bytes"]) / (1024 * 1024) for item in items if item.get("vram_peak_bytes") is not None])
             vram_delta = median([float(item["vram_delta_bytes"]) / (1024 * 1024) for item in items if item.get("vram_delta_bytes") is not None])
             ram = median([float(item["runner_ram_pss_peak_bytes"]) / (1024 * 1024) for item in items if item.get("runner_ram_pss_peak_bytes") is not None])
+            mem_available = median([float(item["system_mem_available_min_bytes"]) / (1024 * 1024) for item in items if item.get("system_mem_available_min_bytes") is not None])
+            swap_io = median([float(item["swap_io_delta_bytes"]) / (1024 * 1024) for item in items if item.get("swap_io_delta_bytes") is not None])
             cache = median([float(item["cache_hit_rate_estimate"]) * 100 for item in items if item.get("cache_hit_rate_estimate") is not None])
             states = sorted({item.get("gpu_verification", "unknown") for item in items})
             failures = [item.get("failure") for item in items if item.get("failure")]
             outcome = f"failed ({len(failures)})" if failures else "completed"
-            lines.append(f"| {variant} | {outcome} | {vram if vram is not None else '—'} | {vram_delta if vram_delta is not None else '—'} | {ram if ram is not None else '—'} | {f'{cache:.1f}%' if cache is not None else '—'} | {'; '.join(states)} |")
+            lines.append(f"| {variant} | {outcome} | {vram if vram is not None else '—'} | {vram_delta if vram_delta is not None else '—'} | {ram if ram is not None else '—'} | {mem_available if mem_available is not None else '—'} | {swap_io if swap_io is not None else '—'} | {f'{cache:.1f}%' if cache is not None else '—'} | {'; '.join(states)} |")
         lines.append("")
 
     lines.extend(
@@ -833,6 +896,14 @@ def validate() -> int:
     payload = generate_payload("model", "prompt", {"temperature": 0}, "json")
     if payload.get("think") is not False or payload.get("format") != "json":
         raise ValueError("benchmark requests must disable reasoning and preserve JSON mode")
+    memory = parse_proc_memory("MemAvailable: 4096 kB\nSwapFree: 1024 kB\n", "pswpin 3\npswpout 5\n")
+    if memory != {
+        "mem_available_bytes": 4 * 1024 * 1024,
+        "swap_free_bytes": 1024 * 1024,
+        "swap_in_pages": 3,
+        "swap_out_pages": 5,
+    }:
+        raise ValueError("memory and swap telemetry parser is inconsistent")
     if parse_offloaded_layers("llama_model_load: offloaded 24/33 layers to GPU") != (24, 33):
         raise ValueError("GPU offload log parser does not recognize llama.cpp output")
     print(f"validated {len(prompts)} workloads and benchmark matrix configuration")

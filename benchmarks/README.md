@@ -32,8 +32,9 @@ latest report and chart without rerunning inference.
 
 Metrics include prefill and generation throughput, first-token and total
 latency, model-load duration, correctness checks, runner RAM PSS, VRAM use,
-GPU-busy samples, and an estimated prompt-cache hit rate. A cold run means a
-fresh Ollama process and unloaded model; the host page cache is not flushed.
+GPU-busy samples, minimum system memory available, swap-in/out page activity,
+and an estimated prompt-cache hit rate. A cold run means a fresh Ollama
+process and unloaded model; the host page cache is not flushed.
 Correctness checks validate JSON, Python syntax/signature, a retrieval marker,
 and minimum prose length. They are focused regression checks, not a complete
 quality evaluation.
