@@ -153,11 +153,18 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 		opts = llm.WithDefaultEmbeddingNumBatch(opts)
 	}
 
-	if model != nil && model.DraftPath == "" && !draftNumPredictSet {
+	if model != nil && model.DraftPath == "" && !draftNumPredictSet && !model.hasEmbeddedMTP() {
 		opts.DraftNumPredict = 0
 	}
 
 	return opts, nil
+}
+
+// hasEmbeddedMTP reports whether the GGUF metadata advertises an embedded
+// multi-token prediction head. Such models can use speculative decoding without
+// a separate draft model.
+func (m *Model) hasEmbeddedMTP() bool {
+	return m != nil && m.isGGUF() && m.metadata.Int("nextn_predict_layers") > 0
 }
 
 func shouldApplyEmbeddingBatchDefault(m *Model, requestOpts map[string]any) bool {

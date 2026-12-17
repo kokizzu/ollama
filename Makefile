@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan
+.PHONY: bench-plan-baseline bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan test-mtp-default
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -18,3 +18,7 @@ bench-build-baseline:
 
 bench-build-baseline-vulkan:
 	sh scripts/bench_ollama.sh build-vulkan baseline
+
+# Focused optimization tests
+test-mtp-default:
+	sh scripts/test_ollama.sh mtp-default
