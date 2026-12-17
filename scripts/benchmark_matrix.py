@@ -266,6 +266,20 @@ def correctness(spec: dict[str, Any], answer: str) -> tuple[bool, str]:
     return bool(answer.strip()), "nonempty"
 
 
+def generate_payload(model: str, prompt: str, options: dict[str, Any], format_value: str | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "prompt": prompt,
+        "think": False,
+        "stream": True,
+        "keep_alive": "5m",
+        "options": options,
+    }
+    if format_value:
+        payload["format"] = format_value
+    return payload
+
+
 def get_model_info(server: OllamaProcess, model: str) -> dict[str, Any]:
     return request_json(f"{server.base_url}/api/show", {"model": model}, timeout=60)
 
@@ -465,22 +479,14 @@ def run_request(
     text = prompt_text(spec)
     options: dict[str, Any] = {
         "num_ctx": CONTEXT_LENGTH,
-        "num_predict": int(num_predict or spec["num_predict"]),
+        "num_predict": int(spec["num_predict"] if num_predict is None else num_predict),
         "temperature": 0,
         "seed": 42,
         "top_k": 40,
         "top_p": 0.9,
     }
     options.update(variant["options"])
-    payload: dict[str, Any] = {
-        "model": model,
-        "prompt": text,
-        "stream": True,
-        "keep_alive": "5m",
-        "options": options,
-    }
-    if spec.get("format"):
-        payload["format"] = spec["format"]
+    payload = generate_payload(model, text, options, spec.get("format"))
     encoded = json.dumps(payload).encode()
     request = urllib.request.Request(
         f"{server.base_url}/api/generate",
@@ -504,6 +510,10 @@ def run_request(
                 final = item
     answer = "".join(pieces)
     wall_seconds = time.monotonic() - started
+    if not final:
+        raise RuntimeError("generate stream ended without final timing metadata")
+    if not answer.strip():
+        raise RuntimeError("model returned an empty response; benchmark output is not valid")
     ok, check = correctness(spec, answer)
     prompt_count = int(final.get("prompt_eval_count", 0) or 0)
     prompt_duration = int(final.get("prompt_eval_duration", 0) or 0)
@@ -653,13 +663,15 @@ def run_benchmarks() -> int:
                 order = rotate(variants, repeat)
                 if repeat % 2:
                     order.reverse()
-                for position, variant in enumerate(order):
+                for variant in order:
                     binary = BASELINE_BIN if variant["source"] == "baseline" else FORK_BIN
                     trial_id = f"{model}-r{repeat + 1}-{variant['name']}"
                     print(f"[{repeat + 1}/{REPEATS}] {trial_id}", flush=True)
                     try:
                         with OllamaProcess(binary, variant["env"]) as server:
                             record = benchmark_variant(server, model, variant, repeat, trial_id, prompts, results)
+                        results.write(json.dumps(record, sort_keys=True) + "\n")
+                        results.flush()
                     except Exception as error:
                         record = {
                             "record_type": "session",
@@ -816,6 +828,11 @@ def validate() -> int:
     code_spec = next(item for item in prompts if item["name"] == "coding")
     if not correctness(code_spec, "def normalize_scores(values):\n    return values")[0]:
         raise ValueError("Python correctness check rejects its expected signature")
+    if correctness(code_spec, "")[0]:
+        raise ValueError("empty generated output must fail the correctness check")
+    payload = generate_payload("model", "prompt", {"temperature": 0}, "json")
+    if payload.get("think") is not False or payload.get("format") != "json":
+        raise ValueError("benchmark requests must disable reasoning and preserve JSON mode")
     if parse_offloaded_layers("llama_model_load: offloaded 24/33 layers to GPU") != (24, 33):
         raise ValueError("GPU offload log parser does not recognize llama.cpp output")
     print(f"validated {len(prompts)} workloads and benchmark matrix configuration")
