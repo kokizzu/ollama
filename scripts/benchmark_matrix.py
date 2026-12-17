@@ -600,14 +600,23 @@ def run_request(
     return result, answer
 
 
-def cache_reuse_measure(server: OllamaProcess, model: str, spec: dict[str, Any], variant: dict[str, Any]) -> float | None:
-    first, _ = run_request(server, model, spec, variant, num_predict=4)
-    second, _ = run_request(server, model, spec, variant, num_predict=4)
-    first_count = first["prompt_eval_count"]
-    second_count = second["prompt_eval_count"]
-    if first_count <= 0:
+def estimate_cache_hit_rate(initial_prompt_count: int, repeated_prompt_count: int) -> float | None:
+    if initial_prompt_count <= 0:
         return None
-    return round(max(0.0, min(1.0, (first_count - second_count) / first_count)), 4)
+    return round(max(0.0, min(1.0, (initial_prompt_count - repeated_prompt_count) / initial_prompt_count)), 4)
+
+
+def cache_reuse_measure(
+    server: OllamaProcess,
+    model: str,
+    spec: dict[str, Any],
+    variant: dict[str, Any],
+    initial_prompt_count: int,
+) -> float | None:
+    if initial_prompt_count <= 0:
+        return None
+    repeated, _ = run_request(server, model, spec, variant, num_predict=4)
+    return estimate_cache_hit_rate(initial_prompt_count, repeated["prompt_eval_count"])
 
 
 def benchmark_variant(
@@ -624,10 +633,13 @@ def benchmark_variant(
     time.sleep(0.5)
     failure: str | None = None
     cache_rate: float | None = None
+    initial_long_context_prompt_count = 0
     try:
         workload_order = rotate(prompts, repeat % len(prompts))
         for item_index, spec in enumerate(workload_order):
             metrics, _ = run_request(server, model, spec, variant)
+            if spec["name"] == "long_context":
+                initial_long_context_prompt_count = metrics["prompt_eval_count"]
             record = {
                 "record_type": "measurement",
                 "timestamp": now(),
@@ -642,7 +654,13 @@ def benchmark_variant(
             }
             results.write(json.dumps(record, sort_keys=True) + "\n")
             results.flush()
-        cache_rate = cache_reuse_measure(server, model, next(p for p in prompts if p["name"] == "long_context"), variant)
+        cache_rate = cache_reuse_measure(
+            server,
+            model,
+            next(p for p in prompts if p["name"] == "long_context"),
+            variant,
+            initial_long_context_prompt_count,
+        )
     except Exception as error:
         failure = f"{type(error).__name__}: {str(error)[:500]}"
         print(f"FAILED {trial_id}: {failure}", flush=True)
@@ -781,7 +799,7 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
         f"Pinned llama.cpp: `{metadata.get('llama_cpp_version', 'unknown')}`",
         f"Repeats: {metadata.get('repeats', 'unknown')}; context: {metadata.get('context_length', 'unknown')} tokens.",
         "",
-        "The first request in each fresh benchmark process is labeled `cold_model_load`; later prompts are warm. The OS page cache is not flushed. Generation speedup is `(variant / upstream - 1) × 100`; latency speedup is `(upstream / variant - 1) × 100`. Cache hit rate is estimated from prompt tokens reported on two identical long-context requests.",
+        "The first request in each fresh benchmark process is labeled `cold_model_load`; later prompts are warm. The OS page cache is not flushed. Generation speedup is `(variant / upstream - 1) × 100`; latency speedup is `(upstream / variant - 1) × 100`. Cache hit rate estimates saved input tokens by comparing the initial long-context request with one identical repeat.",
         "",
         "The coding check parses Python syntax and the required function signature without executing generated code. The JSON check validates exact keys and values, the long-context check searches for the requested marker, and prose checks a minimum length. These checks detect common output failures but are not a general quality evaluation.",
         "",
@@ -904,6 +922,8 @@ def validate() -> int:
         "swap_out_pages": 5,
     }:
         raise ValueError("memory and swap telemetry parser is inconsistent")
+    if estimate_cache_hit_rate(1000, 250) != 0.75 or estimate_cache_hit_rate(0, 0) is not None:
+        raise ValueError("cache hit estimate does not match saved prompt-token counts")
     if parse_offloaded_layers("llama_model_load: offloaded 24/33 layers to GPU") != (24, 33):
         raise ValueError("GPU offload log parser does not recognize llama.cpp output")
     print(f"validated {len(prompts)} workloads and benchmark matrix configuration")
