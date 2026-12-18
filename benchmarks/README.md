@@ -13,6 +13,8 @@ make -s bench-validate-matrix
 make -s bench-prepare-models
 make -s bench-run-hardware
 make -s bench-report
+make -s bench-final-report
+make -s bench-open-final-report
 ```
 
 The requested Qwen tags are stored in the existing model store, defaulting to
@@ -21,20 +23,47 @@ tags into that store. Set `OLLAMA_BENCH_MODEL_STORE` to use another store or
 `OLLAMA_BENCH_MODELS` to select a comma-separated list of tags. The default
 matrix has three alternating repetitions and an 8K context;
 `OLLAMA_BENCH_REPEATS` and `OLLAMA_BENCH_CONTEXT` can change those values.
+Set `OLLAMA_BENCH_VARIANTS` to a comma-separated list to run a focused subset;
+unknown names are rejected instead of silently skipped.
 
 The matrix records upstream defaults, fork automatic defaults, Flash Attention
 on/off, q8_0 KV cache, a 512 MiB fit margin, CPU MoE placement for detected MoE
-models, MTP draft depths for models advertising MTP metadata, and a combined
-configuration. It rotates variant and workload order between repetitions.
+models, MTP draft depths for embedded MTP metadata or a draft sidecar in the
+local model manifest, and a combined configuration. Sidecar detection follows
+the model tag through `OLLAMA_MODELS/manifests`; MTP variants include depths 1,
+2, 4, 8, an explicit opt-out, and a q8_0-plus-MTP-2 combination. It rotates
+variant and workload order between repetitions.
 Results are saved as JSON Lines under `benchmarks/results/`; the report and SVG
 chart are generated from that same result file. `bench-report` regenerates the
 latest report and chart without rerunning inference.
+
+`bench-final-report` regenerates the RX 6600 XT decision report and one
+per-model workload heatmap from the selected recorded JSONL files. It uses only
+qwen3:1.7b rows from the initial full matrix; the corrected qwen3:30b and
+qwen3.5 runs supersede that matrix's other model rows. The target verifies the
+model manifests before generating the report.
+`bench-open-final-report` opens that report in VSCodium.
+
+The harness reads each model's thinking capabilities from `/api/show`. It uses
+`think=false` when supported and otherwise preserves the model's advertised
+default; correctness checks inspect answer content separately from the thinking
+field. qwen3:30b uses 2,048 output tokens for coding, JSON, and prose because
+diagnostics showed that its 1,024-token coding cap was entirely consumed by
+reasoning. Its long-context cap is 512 tokens; other models use prompt-file caps.
+
+`make -s bench-diagnose-correctness` reruns all four focused 30B workloads and
+saves the synthetic answers plus runner flags to a separate JSONL diagnostic
+file. It does not update the full-matrix report.
 
 Metrics include prefill and generation throughput, first-token and total
 latency, model-load duration, correctness checks, runner RAM PSS, VRAM use,
 GPU-busy samples, minimum system memory available, swap-in/out page activity,
 and an estimated prompt-cache hit rate based on the initial long-context request
-and one identical repeat. A cold run means a fresh Ollama
+and one identical repeat; Ollama's API does not expose exact cached-token counts,
+so this is an indirect estimate. Cache probes allow an empty visible answer so
+thinking tokens do not turn a completed probe into a session failure. The RAM
+sampler includes runner processes spawned from Go worker threads; host available
+memory and swap I/O are recorded separately. A cold run means a fresh Ollama
 process and unloaded model; the host page cache is not flushed.
 Correctness checks validate JSON, Python syntax/signature, a retrieval marker,
 and minimum prose length. They are focused regression checks, not a complete
@@ -46,3 +75,8 @@ automatic CPU MoE placement when needed. It supports `--cpu-moe` and
 already requests Flash Attention `auto` on supported backends. The benchmark
 matrix measures these existing behaviors against the isolated overrides before
 any additional default is selected.
+
+The recorded RX 6600 XT results are summarized in
+`benchmarks/results/rx6600xt-final-20261218.md`. No new optimization passed the
+speed, regression, correctness, and stability gates, so the tested defaults are
+left unchanged.

@@ -131,8 +131,8 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 	}
 
 	// api.Options stores defaulted values, so lower layers cannot distinguish
-	// an unset draft_num_predict from the default. Track that while we still
-	// have the raw model/request option maps.
+	// an unset draft_num_predict from the default. Track explicit request and
+	// model values while we still have the raw option maps.
 	draftNumPredictSet := hasOption(requestOpts, "draft_num_predict")
 	if model != nil {
 		draftNumPredictSet = draftNumPredictSet || hasOption(model.Options, "draft_num_predict")
@@ -153,18 +153,11 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 		opts = llm.WithDefaultEmbeddingNumBatch(opts)
 	}
 
-	if model != nil && model.DraftPath == "" && !draftNumPredictSet && !model.hasEmbeddedMTP() {
+	if model != nil && model.DraftPath == "" && !draftNumPredictSet {
 		opts.DraftNumPredict = 0
 	}
 
 	return opts, nil
-}
-
-// hasEmbeddedMTP reports whether the GGUF metadata advertises an embedded
-// multi-token prediction head. Such models can use speculative decoding without
-// a separate draft model.
-func (m *Model) hasEmbeddedMTP() bool {
-	return m != nil && m.isGGUF() && m.metadata.Int("nextn_predict_layers") > 0
 }
 
 func shouldApplyEmbeddingBatchDefault(m *Model, requestOpts map[string]any) bool {

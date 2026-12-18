@@ -3,7 +3,7 @@
     "name": "coding",
     "prompt": "Write Python code only. Define normalize_scores(values), which accepts a list of nonnegative numbers and returns each value divided by the maximum. Return a list of zeros when the maximum is zero. Do not use imports or markdown fences.",
     "check": "python_ast",
-    "num_predict": 128
+    "num_predict": 1024
   },
   {
     "name": "json",
@@ -23,6 +23,6 @@
     "prompt": "Use the following project records to answer the question.\n",
     "check": "long_context_marker",
     "long_context_repetitions": 120,
-    "num_predict": 32
+    "num_predict": 512
   }
 ]

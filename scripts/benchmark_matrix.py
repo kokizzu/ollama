@@ -39,9 +39,17 @@ REQUESTED_MODELS = [
     ).split(",")
     if name.strip()
 ]
+REQUESTED_VARIANTS = [
+    name.strip()
+    for name in os.environ.get("OLLAMA_BENCH_VARIANTS", "").split(",")
+    if name.strip()
+]
 REPEATS = max(1, int(os.environ.get("OLLAMA_BENCH_REPEATS", "3")))
 CONTEXT_LENGTH = max(4096, int(os.environ.get("OLLAMA_BENCH_CONTEXT", "8192")))
 MAX_LOG_BYTES = 8 * 1024 * 1024
+MODEL_GENERATION_LIMIT_OVERRIDES = {
+    "qwen3:30b": {"coding": 2048, "json": 2048, "prose": 2048, "long_context": 512},
+}
 
 
 def now() -> str:
@@ -213,6 +221,14 @@ def load_prompts() -> list[dict[str, Any]]:
     return prompts
 
 
+def prompts_for_model(model: str, prompts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    overrides = MODEL_GENERATION_LIMIT_OVERRIDES.get(model, {})
+    return [
+        {**spec, "num_predict": int(overrides.get(str(spec["name"]), spec["num_predict"]))}
+        for spec in prompts
+    ]
+
+
 def long_context_prompt(spec: dict[str, Any]) -> str:
     records = []
     for i in range(int(spec["long_context_repetitions"])):
@@ -266,11 +282,17 @@ def correctness(spec: dict[str, Any], answer: str) -> tuple[bool, str]:
     return bool(answer.strip()), "nonempty"
 
 
-def generate_payload(model: str, prompt: str, options: dict[str, Any], format_value: str | None) -> dict[str, Any]:
+def generate_payload(
+    model: str,
+    prompt: str,
+    options: dict[str, Any],
+    format_value: str | None,
+    think: bool | str = False,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": model,
         "prompt": prompt,
-        "think": False,
+        "think": think,
         "stream": True,
         "keep_alive": "5m",
         "options": options,
@@ -284,7 +306,54 @@ def get_model_info(server: OllamaProcess, model: str) -> dict[str, Any]:
     return request_json(f"{server.base_url}/api/show", {"model": model}, timeout=60)
 
 
-def model_traits(info: dict[str, Any]) -> dict[str, Any]:
+def benchmark_thinking_setting(info: dict[str, Any]) -> bool | str:
+    thinking = info.get("thinking")
+    if not isinstance(thinking, dict):
+        return False
+    values = thinking.get("values")
+    if isinstance(values, list) and any(value is False for value in values):
+        return False
+    default = thinking.get("default")
+    return default if isinstance(default, (bool, str)) else False
+
+
+def model_manifest_path(model: str, model_store: Path = MODEL_STORE) -> Path | None:
+    last_slash = model.rfind("/")
+    tag_separator = model.rfind(":")
+    if tag_separator > last_slash:
+        image_ref, tag = model[:tag_separator], model[tag_separator + 1 :]
+    else:
+        image_ref, tag = model, "latest"
+    components = image_ref.split("/")
+    if len(components) > 1 and ("." in components[0] or ":" in components[0] or components[0] == "localhost"):
+        registry = components.pop(0)
+    else:
+        registry = "registry.ollama.ai"
+    if not components or registry in {"", ".", ".."} or re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", registry) is None:
+        return None
+    if len(components) == 1:
+        components.insert(0, "library")
+    if any(part in {"", ".", ".."} or re.fullmatch(r"[A-Za-z0-9._-]+", part) is None for part in [*components, tag]):
+        return None
+    return model_store / "manifests" / registry / Path(*components) / tag
+
+
+def manifest_draft_digests(model: str, model_store: Path = MODEL_STORE) -> list[str]:
+    path = model_manifest_path(model, model_store)
+    if path is None or not path.is_file():
+        return []
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [
+        str(layer.get("digest", ""))
+        for layer in manifest.get("layers", [])
+        if isinstance(layer, dict) and layer.get("mediaType") == "application/vnd.ollama.image.draft"
+    ]
+
+
+def model_traits(info: dict[str, Any], model: str | None = None, model_store: Path = MODEL_STORE) -> dict[str, Any]:
     data = info.get("model_info") or {}
     architecture = str(data.get("general.architecture", "unknown"))
     experts = 0
@@ -302,13 +371,19 @@ def model_traits(info: dict[str, Any]) -> dict[str, Any]:
         mtp_layers = int(data.get(f"{architecture}.nextn_predict_layers", 0))
     except (TypeError, ValueError):
         mtp_layers = 0
+    draft_digests = manifest_draft_digests(model, model_store) if model else []
+    parent_has_mtp = "mtp" in str(info.get("details", {}).get("parent_model", "")).lower()
+    mtp_source = "embedded" if mtp_layers > 0 else "draft-sidecar" if draft_digests else "model-tag" if parent_has_mtp else "none"
     return {
         "architecture": architecture,
         "layers": layers,
         "expert_count": experts,
         "is_moe": experts > 0 or "moe" in architecture.lower(),
-        "has_mtp": mtp_layers > 0 or "mtp" in str(info.get("details", {}).get("parent_model", "")).lower(),
+        "has_mtp": mtp_layers > 0 or parent_has_mtp or bool(draft_digests),
         "mtp_layers": mtp_layers,
+        "mtp_source": mtp_source,
+        "mtp_sidecar_count": len(draft_digests),
+        "think_mode": benchmark_thinking_setting(info),
     }
 
 
@@ -318,7 +393,12 @@ def build_variants(traits: dict[str, Any]) -> list[dict[str, Any]]:
         {"name": "fork-automatic", "source": "fork", "env": {}, "options": {}},
         {"name": "flash-forced-on", "source": "fork", "env": {"OLLAMA_FLASH_ATTENTION": "1"}, "options": {}},
         {"name": "flash-off", "source": "fork", "env": {"OLLAMA_FLASH_ATTENTION": "0"}, "options": {}},
-        {"name": "kv-q8_0", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "q8_0"}, "options": {}},
+        {
+            "name": "kv-q8_0",
+            "source": "fork",
+            "env": {"OLLAMA_KV_CACHE_TYPE": "q8_0"},
+            "options": {"draft_num_predict": 1} if traits["has_mtp"] else {},
+        },
         {"name": "fit-target-512", "source": "fork", "env": {"LLAMA_ARG_FIT_TARGET": "512"}, "options": {}},
     ]
     if traits["is_moe"]:
@@ -342,20 +422,38 @@ def build_variants(traits: dict[str, Any]) -> list[dict[str, Any]]:
                 "LLAMA_ARG_FIT_TARGET": "512",
                 **({"LLAMA_ARG_CPU_MOE": "1"} if traits["is_moe"] else {}),
             },
-            "options": {},
+        "options": {"draft_num_predict": 1} if traits["has_mtp"] else {},
         }
     )
     if traits["has_mtp"]:
         variants.extend(
             [
                 {"name": "upstream-mtp-4", "source": "baseline", "env": {}, "options": {"draft_num_predict": 4}},
-                {"name": "fork-mtp-1", "source": "fork", "env": {}, "options": {"draft_num_predict": 1}},
-                {"name": "fork-mtp-2", "source": "fork", "env": {}, "options": {"draft_num_predict": 2}},
-                {"name": "fork-mtp-8", "source": "fork", "env": {}, "options": {"draft_num_predict": 8}},
-                {"name": "fork-mtp-off", "source": "fork", "env": {}, "options": {"draft_num_predict": 0}},
+                {"name": "fork-mtp-1", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 1}},
+                {"name": "fork-mtp-2", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 2}},
+                {"name": "fork-mtp-4", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 4}},
+                {"name": "fork-mtp-8", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 8}},
+                {"name": "fork-mtp-off", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 0}},
+                {
+                    "name": "kv-q8-mtp-2",
+                    "source": "fork",
+                    "env": {"OLLAMA_KV_CACHE_TYPE": "q8_0"},
+                    "options": {"draft_num_predict": 2},
+                },
             ]
         )
     return variants
+
+
+def select_variants(variants: list[dict[str, Any]], requested: list[str]) -> list[dict[str, Any]]:
+    if not requested:
+        return variants
+    available = {str(variant["name"]) for variant in variants}
+    missing = sorted(set(requested) - available)
+    if missing:
+        raise ValueError(f"requested benchmark variants are unavailable: {', '.join(missing)}")
+    selected = set(requested)
+    return [variant for variant in variants if variant["name"] in selected]
 
 
 def read_int(path: Path) -> int | None:
@@ -378,15 +476,20 @@ def gpu_readings() -> tuple[int | None, int | None, int | None]:
     return None, None, None
 
 
-def process_tree(pid: int) -> set[int]:
+def process_tree(pid: int, proc_root: Path = Path("/proc")) -> set[int]:
     found = {pid}
     pending = [pid]
     while pending:
         current = pending.pop()
-        children_path = Path(f"/proc/{current}/task/{current}/children")
+        children: set[int] = set()
         try:
-            children = [int(value) for value in children_path.read_text().split()]
-        except (OSError, ValueError):
+            task_paths = (proc_root / str(current) / "task").glob("*/children")
+            for children_path in task_paths:
+                try:
+                    children.update(int(value) for value in children_path.read_text().split())
+                except (OSError, ValueError):
+                    continue
+        except OSError:
             continue
         for child in children:
             if child not in found:
@@ -547,7 +650,7 @@ def run_request(
         "top_p": 0.9,
     }
     options.update(variant["options"])
-    payload = generate_payload(model, text, options, spec.get("format"))
+    payload = generate_payload(model, text, options, spec.get("format"), variant.get("think", False))
     encoded = json.dumps(payload).encode()
     request = urllib.request.Request(
         f"{server.base_url}/api/generate",
@@ -557,6 +660,7 @@ def run_request(
     started = time.monotonic()
     first_token: float | None = None
     pieces: list[str] = []
+    thinking_pieces: list[str] = []
     final: dict[str, Any] = {}
     with urllib.request.urlopen(request, timeout=7200) as response:
         for raw_line in response:
@@ -564,18 +668,18 @@ def run_request(
                 continue
             item = json.loads(raw_line)
             piece = str(item.get("response", ""))
-            if piece and first_token is None:
+            thinking_piece = str(item.get("thinking", ""))
+            if (piece or thinking_piece) and first_token is None:
                 first_token = time.monotonic() - started
             pieces.append(piece)
+            thinking_pieces.append(thinking_piece)
             if item.get("done"):
                 final = item
     answer = "".join(pieces)
     wall_seconds = time.monotonic() - started
     if not final:
         raise RuntimeError("generate stream ended without final timing metadata")
-    if not answer.strip():
-        raise RuntimeError("model returned an empty response; benchmark output is not valid")
-    ok, check = correctness(spec, answer)
+    ok, check = correctness(spec, answer) if answer.strip() else (False, "empty-response")
     prompt_count = int(final.get("prompt_eval_count", 0) or 0)
     prompt_duration = int(final.get("prompt_eval_duration", 0) or 0)
     eval_count = int(final.get("eval_count", 0) or 0)
@@ -586,6 +690,8 @@ def run_request(
         "correctness_check": check,
         "answer_sha256": hashlib.sha256(answer.encode()).hexdigest(),
         "answer_chars": len(answer),
+        "thinking_chars": sum(map(len, thinking_pieces)),
+        "done_reason": final.get("done_reason"),
         "prompt_eval_count": prompt_count,
         "prompt_eval_duration_seconds": prompt_duration / 1e9 if prompt_duration else None,
         "prefill_tokens_per_second": prompt_count / (prompt_duration / 1e9) if prompt_count and prompt_duration else None,
@@ -631,7 +737,8 @@ def benchmark_variant(
     sampler = ResourceSampler(server.process.pid)
     sampler.start()
     time.sleep(0.5)
-    failure: str | None = None
+    workload_failure: str | None = None
+    cache_probe_failure: str | None = None
     cache_rate: float | None = None
     initial_long_context_prompt_count = 0
     try:
@@ -647,6 +754,7 @@ def benchmark_variant(
                 "repeat": repeat + 1,
                 "variant": variant["name"],
                 "source": variant["source"],
+                "think_mode": variant.get("think", False),
                 "environment": variant["env"],
                 "model": model,
                 "phase": "cold_model_load" if item_index == 0 else "warm",
@@ -654,16 +762,21 @@ def benchmark_variant(
             }
             results.write(json.dumps(record, sort_keys=True) + "\n")
             results.flush()
-        cache_rate = cache_reuse_measure(
-            server,
-            model,
-            next(p for p in prompts if p["name"] == "long_context"),
-            variant,
-            initial_long_context_prompt_count,
-        )
     except Exception as error:
-        failure = f"{type(error).__name__}: {str(error)[:500]}"
-        print(f"FAILED {trial_id}: {failure}", flush=True)
+        workload_failure = f"{type(error).__name__}: {str(error)[:500]}"
+        print(f"FAILED {trial_id}: {workload_failure}", flush=True)
+    if workload_failure is None:
+        try:
+            cache_rate = cache_reuse_measure(
+                server,
+                model,
+                next(p for p in prompts if p["name"] == "long_context"),
+                variant,
+                initial_long_context_prompt_count,
+            )
+        except Exception as error:
+            cache_probe_failure = f"{type(error).__name__}: {str(error)[:500]}"
+            print(f"CACHE PROBE FAILED {trial_id}: {cache_probe_failure}", flush=True)
     resources = sampler.close()
     logs = server.log_text()
     gpu_status, offloaded, total_layers = gpu_verification(logs, resources)
@@ -673,6 +786,7 @@ def benchmark_variant(
         "trial_id": trial_id,
         "variant": variant["name"],
         "source": variant["source"],
+        "think_mode": variant.get("think", False),
         "environment": variant["env"],
         "model": model,
         "cache_hit_rate_estimate": cache_rate,
@@ -680,7 +794,9 @@ def benchmark_variant(
         "offloaded_layers": offloaded,
         "total_layers": total_layers,
         "vulkan_log_seen": bool(re.search(r"Vulkan\d|RADV|libggml-vulkan", logs, re.IGNORECASE)),
-        "failure": failure,
+        "failure": workload_failure,
+        "workload_failure": workload_failure,
+        "cache_probe_failure": cache_probe_failure,
         **resources,
     }
 
@@ -713,7 +829,10 @@ def run_benchmarks() -> int:
         "fork_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "llama_cpp_version": (ROOT / "LLAMA_CPP_VERSION").read_text().strip(),
         "backend": "Vulkan/RADV, unless logs show otherwise",
+        "think_policy": "Use think=false when advertised; otherwise preserve the model-advertised default and check answer content separately from thinking text.",
         "models": REQUESTED_MODELS,
+        "variants": REQUESTED_VARIANTS or "all applicable",
+        "generation_limit_overrides": MODEL_GENERATION_LIMIT_OVERRIDES,
         "repeats": REPEATS,
         "context_length": CONTEXT_LENGTH,
         "model_store": str(MODEL_STORE),
@@ -730,14 +849,23 @@ def run_benchmarks() -> int:
                     results.write(json.dumps({"record_type": "unavailable", "model": model}) + "\n")
                     continue
                 info = get_model_info(probe, model)
-            traits = model_traits(info)
-            variants = build_variants(traits)
+            traits = model_traits(info, model)
+            model_prompts = prompts_for_model(model, prompts)
+            variants = select_variants(build_variants(traits), REQUESTED_VARIANTS)
+            for variant in variants:
+                variant["think"] = traits["think_mode"]
             print(
                 f"{model}: architecture={traits['architecture']} layers={traits['layers']} "
-                f"experts={traits['expert_count']} mtp={traits['has_mtp']} variants={len(variants)}",
+                f"experts={traits['expert_count']} mtp={traits['has_mtp']} ({traits['mtp_source']}) variants={len(variants)}",
                 flush=True,
             )
-            results.write(json.dumps({"record_type": "model", "model": model, **traits}, sort_keys=True) + "\n")
+            generation_limits = {str(spec["name"]): int(spec["num_predict"]) for spec in model_prompts}
+            results.write(json.dumps({
+                "record_type": "model",
+                "model": model,
+                **traits,
+                "generation_limits": generation_limits,
+            }, sort_keys=True) + "\n")
             for repeat in range(REPEATS):
                 order = rotate(variants, repeat)
                 if repeat % 2:
@@ -748,7 +876,7 @@ def run_benchmarks() -> int:
                     print(f"[{repeat + 1}/{REPEATS}] {trial_id}", flush=True)
                     try:
                         with OllamaProcess(binary, variant["env"]) as server:
-                            record = benchmark_variant(server, model, variant, repeat, trial_id, prompts, results)
+                            record = benchmark_variant(server, model, variant, repeat, trial_id, model_prompts, results)
                         results.write(json.dumps(record, sort_keys=True) + "\n")
                         results.flush()
                     except Exception as error:
@@ -773,8 +901,101 @@ def run_benchmarks() -> int:
     return 0
 
 
+def correctness_diagnostic_cases() -> list[dict[str, Any]]:
+    return [
+        {
+            "model": "qwen3:30b",
+            "workloads": ["coding", "json", "prose", "long_context"],
+            "variants": [
+                {"name": "upstream-default", "source": "baseline", "env": {}, "options": {}},
+                {"name": "fork-automatic", "source": "fork", "env": {}, "options": {}},
+            ],
+        },
+    ]
+
+
+def diagnostic_log_excerpt(log: str) -> str:
+    lines = [line for line in log.splitlines() if re.search(r"spec|draft|mtp|offloaded|error", line, re.IGNORECASE)]
+    return "\n".join(lines[-30:])
+
+
+def diagnose_correctness() -> int:
+    prompts = {str(item["name"]): item for item in load_prompts()}
+    generation_limits = MODEL_GENERATION_LIMIT_OVERRIDES
+    results_dir = ROOT / "benchmarks" / "results"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S%z")
+    results_path = results_dir / f"correctness-diagnostic-{stamp}.jsonl"
+    with results_path.open("x", encoding="utf-8") as results:
+        results.write(json.dumps({
+            "record_type": "diagnostic_metadata",
+            "started_at": now(),
+            "purpose": "Inspect synthetic benchmark answer content with the model-advertised thinking policy and enough output budget.",
+            "answers_included": True,
+            "generation_limit_overrides": generation_limits,
+        }, sort_keys=True) + "\n")
+        for case in correctness_diagnostic_cases():
+            model = str(case["model"])
+            for variant in case["variants"]:
+                binary = BASELINE_BIN if variant["source"] == "baseline" else FORK_BIN
+                trial_id = f"{model}-{variant['name']}"
+                server: OllamaProcess | None = None
+                print(f"Diagnosing {trial_id} ...", flush=True)
+                try:
+                    with OllamaProcess(binary, variant["env"]) as server:
+                        if model not in get_tags(server):
+                            raise RuntimeError(f"model tag is not installed: {model}")
+                        variant["think"] = benchmark_thinking_setting(get_model_info(server, model))
+                        for workload in case["workloads"]:
+                            if workload not in prompts:
+                                raise ValueError(f"unknown diagnostic workload: {workload}")
+                            spec = dict(prompts[workload])
+                            if workload in generation_limits.get(model, {}):
+                                spec["num_predict"] = generation_limits[model][workload]
+                            metrics, answer = run_request(server, model, spec, variant)
+                            record = {
+                                "record_type": "correctness_diagnostic",
+                                "timestamp": now(),
+                                "trial_id": trial_id,
+                                "model": model,
+                                "variant": variant["name"],
+                                "source": variant["source"],
+                                "think_mode": variant["think"],
+                                "environment": variant["env"],
+                                "num_predict": spec["num_predict"],
+                                "runner_log_excerpt": diagnostic_log_excerpt(server.log_text()),
+                                "answer": answer,
+                                **metrics,
+                            }
+                            results.write(json.dumps(record, sort_keys=True) + "\n")
+                            results.flush()
+                            print(f"  {workload}: correct={metrics['correct']} ({metrics['correctness_check']})", flush=True)
+                except Exception as error:
+                    record = {
+                        "record_type": "correctness_diagnostic_failure",
+                        "timestamp": now(),
+                        "trial_id": trial_id,
+                        "model": model,
+                        "variant": variant["name"],
+                        "think_mode": variant.get("think", False),
+                        "runner_log_excerpt": diagnostic_log_excerpt(server.final_log_text) if server else "",
+                        "failure": f"{type(error).__name__}: {str(error)[:500]}",
+                    }
+                    results.write(json.dumps(record, sort_keys=True) + "\n")
+                    results.flush()
+                    print(f"  FAILED: {record['failure']}", flush=True)
+    print(f"Diagnostic answers: {results_path}")
+    return 0
+
+
 def median(values: list[float]) -> float | None:
     return round(statistics.median(values), 3) if values else None
+
+
+def repeat_coverage(items: list[dict[str, Any]], expected_repeats: int) -> tuple[str, str]:
+    denominator = expected_repeats if expected_repeats > 0 else len(items)
+    passing = sum(item.get("correct") is True for item in items)
+    return f"{len(items)}/{denominator}", f"{passing}/{denominator}"
 
 
 def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> None:
@@ -782,10 +1003,13 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
     metadata = next((item for item in records if item.get("record_type") == "metadata"), {})
     measurements = [item for item in records if item.get("record_type") == "measurement"]
     sessions = [item for item in records if item.get("record_type") == "session"]
+    model_metadata = {item["model"]: item for item in records if item.get("record_type") == "model"}
     unavailable = [item["model"] for item in records if item.get("record_type") == "unavailable"]
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    measurements_by_trial: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in measurements:
         grouped[(item["model"], item["variant"], item["workload"])].append(item)
+        measurements_by_trial[item["trial_id"]].append(item)
     session_group: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for item in sessions:
         session_group[(item["model"], item["variant"])].append(item)
@@ -800,15 +1024,27 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
         f"Repeats: {metadata.get('repeats', 'unknown')}; context: {metadata.get('context_length', 'unknown')} tokens.",
         "",
         "The first request in each fresh benchmark process is labeled `cold_model_load`; later prompts are warm. The OS page cache is not flushed. Generation speedup is `(variant / upstream - 1) × 100`; latency speedup is `(upstream / variant - 1) × 100`. Cache hit rate estimates saved input tokens by comparing the initial long-context request with one identical repeat.",
+        "Runner PSS includes the Ollama process and its llama-server descendants. Values below 512 MiB are omitted because they indicate that the model runner was not included in the sample. `MemAvailable` and swap I/O are host-wide measurements.",
         "",
+        "The benchmark uses each model's advertised thinking settings: it disables thinking when supported and otherwise preserves the model default. TTFT starts at the first reasoning or answer token; correctness checks inspect answer content separately from the `thinking` field. qwen3:30b uses a 2,048-token cap for coding, JSON, and prose because diagnostics showed its 1,024-token coding cap was entirely consumed by reasoning; long-context uses 512 tokens. Other models use the caps in the prompt file.",
         "The coding check parses Python syntax and the required function signature without executing generated code. The JSON check validates exact keys and values, the long-context check searches for the requested marker, and prose checks a minimum length. These checks detect common output failures but are not a general quality evaluation.",
+        "`Measured` and `Correct` show counts against the planned repeats. Missing/empty answers count as not correct; timing medians use the measurement rows that were recorded.",
         "",
     ]
     if unavailable:
         lines.extend(["Unavailable requested tags: " + ", ".join(f"`{m}`" for m in unavailable) + ".", ""])
     models = sorted({key[0] for key in grouped})
     for model in models:
-        lines.extend([f"## {model}", "", "| Variant | Workload | Gen tok/s | Δ gen | Prefill tok/s | TTFT s | Total s | Correct |", "|---|---|---:|---:|---:|---:|---:|---:|"])
+        traits = model_metadata.get(model, {})
+        lines.extend([
+            f"## {model}",
+            "",
+            f"Architecture: `{traits.get('architecture', 'unknown')}`; MTP source: `{traits.get('mtp_source', 'unrecorded')}`; thinking mode: `{traits.get('think_mode', 'unrecorded')}`.",
+            f"Generation caps: `{model_metadata.get(model, {}).get('generation_limits', {})}`.",
+            "",
+            "| Variant | Workload | Gen tok/s | Δ gen | Prefill tok/s | TTFT s | Total s | Measured | Correct |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        ])
         baseline_by_workload: dict[str, float] = {}
         for (candidate, variant, workload), items in grouped.items():
             if candidate != model or variant != "upstream-default":
@@ -825,23 +1061,47 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             total = median([float(item["total_duration_seconds"]) for item in items if item.get("total_duration_seconds") is not None])
             ref = baseline_by_workload.get(workload)
             delta = f"{(gen / ref - 1) * 100:+.1f}%" if gen is not None and ref else "—"
-            correct = "yes" if items and all(item.get("correct") for item in items) else "no"
+            expected_repeats = int(metadata.get("repeats") or 0)
+            measured, correct = repeat_coverage(items, expected_repeats)
             values = [gen, prefill, ttft, total]
             formatted = [f"{value:.2f}" if value is not None else "—" for value in values]
-            lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {correct} |")
+            lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {measured} | {correct} |")
         lines.extend(["", "| Variant | Outcome | VRAM peak MiB | VRAM delta MiB | RAM PSS peak MiB | MemAvailable min MiB | Swap I/O MiB | Cache hit estimate | GPU/backend verification |", "|---|---|---:|---:|---:|---:|---:|---:|---|"])
         for (candidate, variant), items in sorted(session_group.items()):
             if candidate != model:
                 continue
             vram = median([float(item["vram_peak_bytes"]) / (1024 * 1024) for item in items if item.get("vram_peak_bytes") is not None])
             vram_delta = median([float(item["vram_delta_bytes"]) / (1024 * 1024) for item in items if item.get("vram_delta_bytes") is not None])
-            ram = median([float(item["runner_ram_pss_peak_bytes"]) / (1024 * 1024) for item in items if item.get("runner_ram_pss_peak_bytes") is not None])
+            ram = median([
+                float(item["runner_ram_pss_peak_bytes"]) / (1024 * 1024)
+                for item in items
+                if isinstance(item.get("runner_ram_pss_peak_bytes"), (int, float))
+                and float(item["runner_ram_pss_peak_bytes"]) >= 512 * 1024 * 1024
+            ])
             mem_available = median([float(item["system_mem_available_min_bytes"]) / (1024 * 1024) for item in items if item.get("system_mem_available_min_bytes") is not None])
             swap_io = median([float(item["swap_io_delta_bytes"]) / (1024 * 1024) for item in items if item.get("swap_io_delta_bytes") is not None])
             cache = median([float(item["cache_hit_rate_estimate"]) * 100 for item in items if item.get("cache_hit_rate_estimate") is not None])
             states = sorted({item.get("gpu_verification", "unknown") for item in items})
-            failures = [item.get("failure") for item in items if item.get("failure")]
-            outcome = f"failed ({len(failures)})" if failures else "completed"
+            expected_workloads = {"coding", "json", "prose", "long_context"}
+            workload_failures = []
+            cache_probe_failures = []
+            for item in items:
+                if item.get("workload_failure"):
+                    workload_failures.append(item["workload_failure"])
+                elif item.get("cache_probe_failure"):
+                    cache_probe_failures.append(item["cache_probe_failure"])
+                elif item.get("failure"):
+                    trial_workloads = {row.get("workload") for row in measurements_by_trial.get(item["trial_id"], [])}
+                    if expected_workloads.issubset(trial_workloads):
+                        cache_probe_failures.append(item["failure"])
+                    else:
+                        workload_failures.append(item["failure"])
+            if workload_failures:
+                outcome = f"workload failed ({len(workload_failures)})"
+            elif cache_probe_failures:
+                outcome = f"workloads complete; cache probe failed ({len(cache_probe_failures)})"
+            else:
+                outcome = "completed"
             lines.append(f"| {variant} | {outcome} | {vram if vram is not None else '—'} | {vram_delta if vram_delta is not None else '—'} | {ram if ram is not None else '—'} | {mem_available if mem_available is not None else '—'} | {swap_io if swap_io is not None else '—'} | {f'{cache:.1f}%' if cache is not None else '—'} | {'; '.join(states)} |")
         lines.append("")
 
@@ -911,9 +1171,75 @@ def validate() -> int:
         raise ValueError("Python correctness check rejects its expected signature")
     if correctness(code_spec, "")[0]:
         raise ValueError("empty generated output must fail the correctness check")
+    if repeat_coverage([{"correct": True}, {"correct": False}], 3) != ("2/3", "1/3"):
+        raise ValueError("repeat coverage must expose missing and incorrect outputs")
+    diagnostic_cases = correctness_diagnostic_cases()
+    if [(case["model"], tuple(case["workloads"])) for case in diagnostic_cases] != [
+        ("qwen3:30b", ("coding", "json", "prose", "long_context")),
+    ]:
+        raise ValueError("correctness diagnostics must retain all four 30B workloads")
+    limits = {str(spec["name"]): int(spec["num_predict"]) for spec in prompts}
+    if limits.get("coding", 0) < 1024 or limits.get("long_context", 0) < 512:
+        raise ValueError("coding and long-context output limits must leave room for thinking-model answers")
+    qwen30_limits = {str(spec["name"]): int(spec["num_predict"]) for spec in prompts_for_model("qwen3:30b", prompts)}
+    if any(qwen30_limits.get(name) != 2048 for name in ("coding", "json", "prose")) or qwen30_limits.get("long_context") != 512:
+        raise ValueError("Qwen3:30b must retain the diagnostic-backed output caps")
+    with tempfile.TemporaryDirectory(prefix="ollama-manifest-test-") as temp_dir:
+        fixture_store = Path(temp_dir)
+        fixture_tag = "qwen3.5:4b-mtp-q4_K_M"
+        fixture_manifest = model_manifest_path(fixture_tag, fixture_store)
+        if fixture_manifest is None:
+            raise ValueError("model manifest resolver rejected the Qwen MTP fixture tag")
+        fixture_manifest.parent.mkdir(parents=True)
+        fixture_manifest.write_text(json.dumps({
+            "layers": [{
+                "mediaType": "application/vnd.ollama.image.draft",
+                "digest": "sha256:test-draft",
+            }],
+        }), encoding="utf-8")
+        if manifest_draft_digests(fixture_tag, fixture_store) != ["sha256:test-draft"]:
+            raise ValueError("model manifest resolver did not detect a draft sidecar")
+        fixture_traits = model_traits({"model_info": {"general.architecture": "qwen35"}}, fixture_tag, fixture_store)
+        if not fixture_traits["has_mtp"] or fixture_traits["mtp_source"] != "draft-sidecar":
+            raise ValueError("model traits did not detect manifest-provided MTP")
+        if model_manifest_path("../escape", fixture_store) is not None:
+            raise ValueError("model manifest resolver accepted path traversal")
+    installed_mtp_tag = "qwen3.5:4b-mtp-q4_K_M"
+    installed_mtp_manifest = model_manifest_path(installed_mtp_tag)
+    if installed_mtp_manifest is not None and installed_mtp_manifest.is_file():
+        installed_traits = model_traits({"model_info": {"general.architecture": "qwen35"}}, installed_mtp_tag)
+        if not installed_traits["has_mtp"] or installed_traits["mtp_source"] != "draft-sidecar":
+            raise ValueError("local Qwen3.5 MTP draft sidecar was not detected")
+    mtp_names = {variant["name"] for variant in build_variants({"is_moe": False, "layers": 32, "has_mtp": True})}
+    if not {"upstream-mtp-4", "fork-mtp-1", "fork-mtp-2", "fork-mtp-4", "fork-mtp-8", "fork-mtp-off", "kv-q8-mtp-2"}.issubset(mtp_names):
+        raise ValueError("MTP matrix must include explicit draft depths and an opt-out")
+    mtp_variants = {variant["name"]: variant for variant in build_variants({"is_moe": False, "layers": 32, "has_mtp": True})}
+    if mtp_variants["fork-mtp-2"]["env"].get("OLLAMA_KV_CACHE_TYPE") != "f16":
+        raise ValueError("the isolated MTP variant must disable the automatic q8 KV default")
+    if mtp_variants["kv-q8_0"]["options"].get("draft_num_predict") != 1:
+        raise ValueError("the isolated q8 KV variant must retain the model's baseline MTP depth")
+    if mtp_variants["kv-q8-mtp-2"]["env"].get("OLLAMA_KV_CACHE_TYPE") != "q8_0" or mtp_variants["kv-q8-mtp-2"]["options"].get("draft_num_predict") != 2:
+        raise ValueError("the combined q8 KV/MTP variant must set both candidate options")
+    selected_variants = select_variants(build_variants({"is_moe": False, "layers": 32, "has_mtp": True}), ["upstream-default", "kv-q8-mtp-2"])
+    if [variant["name"] for variant in selected_variants] != ["upstream-default", "kv-q8-mtp-2"]:
+        raise ValueError("benchmark variant filtering must preserve requested variants in matrix order")
+    try:
+        select_variants(build_variants({"is_moe": False, "layers": 32, "has_mtp": False}), ["kv-q8-mtp-2"])
+    except ValueError:
+        pass
+    else:
+        raise ValueError("benchmark variant filtering must reject unavailable variants")
     payload = generate_payload("model", "prompt", {"temperature": 0}, "json")
     if payload.get("think") is not False or payload.get("format") != "json":
         raise ValueError("benchmark requests must disable reasoning and preserve JSON mode")
+    if generate_payload("model", "prompt", {}, None, True).get("think") is not True:
+        raise ValueError("benchmark payload must preserve a required thinking mode")
+    if benchmark_thinking_setting({"thinking": {"values": [False, True], "default": True}}) is not False:
+        raise ValueError("benchmark should disable thinking when the model advertises that option")
+    if benchmark_thinking_setting({"thinking": {"values": [True], "default": True}}) is not True:
+        raise ValueError("benchmark should preserve thinking when the model cannot disable it")
+    if benchmark_thinking_setting({"thinking": {"values": ["low", "medium"], "default": "medium"}}) != "medium":
+        raise ValueError("benchmark should use a model-advertised string thinking default")
     memory = parse_proc_memory("MemAvailable: 4096 kB\nSwapFree: 1024 kB\n", "pswpin 3\npswpout 5\n")
     if memory != {
         "mem_available_bytes": 4 * 1024 * 1024,
@@ -922,6 +1248,22 @@ def validate() -> int:
         "swap_out_pages": 5,
     }:
         raise ValueError("memory and swap telemetry parser is inconsistent")
+    with tempfile.TemporaryDirectory(prefix="ollama-proctree-test-") as temp_dir:
+        proc_root = Path(temp_dir)
+        fixture_tasks = {
+            100: {"100": "101", "109": "102 103"},
+            101: {"101": "104"},
+            102: {"102": ""},
+            103: {"103": ""},
+            104: {"104": ""},
+        }
+        for pid, tasks in fixture_tasks.items():
+            for tid, child_list in tasks.items():
+                children_path = proc_root / str(pid) / "task" / tid / "children"
+                children_path.parent.mkdir(parents=True, exist_ok=True)
+                children_path.write_text(child_list, encoding="utf-8")
+        if process_tree(100, proc_root) != {100, 101, 102, 103, 104}:
+            raise ValueError("process-tree sampler must include children spawned by non-leader threads")
     if estimate_cache_hit_rate(1000, 250) != 0.75 or estimate_cache_hit_rate(0, 0) is not None:
         raise ValueError("cache hit estimate does not match saved prompt-token counts")
     if parse_offloaded_layers("llama_model_load: offloaded 24/33 layers to GPU") != (24, 33):
@@ -942,14 +1284,16 @@ def report_latest() -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in {"pull", "run", "validate", "report"}:
-        print(f"usage: {sys.argv[0]} {{pull|run|validate|report}}", file=sys.stderr)
+    if len(sys.argv) != 2 or sys.argv[1] not in {"pull", "run", "diagnose", "validate", "report"}:
+        print(f"usage: {sys.argv[0]} {{pull|run|diagnose|validate|report}}", file=sys.stderr)
         return 2
     try:
         if sys.argv[1] == "pull":
             return pull_models()
         if sys.argv[1] == "run":
             return run_benchmarks()
+        if sys.argv[1] == "diagnose":
+            return diagnose_correctness()
         if sys.argv[1] == "report":
             return report_latest()
         return validate()

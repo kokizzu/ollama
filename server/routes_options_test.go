@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/ollama/ollama/llm"
@@ -257,19 +256,8 @@ func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 			want:  0,
 		},
 		{
-			name: "embedded MTP metadata enables default draft depth",
-			model: &Model{metadata: ggufMetadata{KV: map[string]any{
-				"general.architecture":        "qwen35",
-				"qwen35.nextn_predict_layers": json.Number("1"),
-			}}},
-			want: 4,
-		},
-		{
-			name: "request can disable embedded MTP",
-			model: &Model{metadata: ggufMetadata{KV: map[string]any{
-				"general.architecture":        "qwen35",
-				"qwen35.nextn_predict_layers": json.Number("1"),
-			}}},
+			name:        "request can disable separate draft model",
+			model:       &Model{DraftPath: "draft.gguf"},
 			requestOpts: map[string]any{"draft_num_predict": float64(0)},
 			want:        0,
 		},
@@ -283,12 +271,6 @@ func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 			model:       &Model{},
 			requestOpts: map[string]any{"draft_num_predict": float64(8)},
 			want:        8,
-		},
-		{
-			name:        "request can disable separate draft model",
-			model:       &Model{DraftPath: "draft.gguf"},
-			requestOpts: map[string]any{"draft_num_predict": float64(0)},
-			want:        0,
 		},
 	}
 

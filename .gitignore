@@ -16,3 +16,15 @@ llama/build
 llama/vendor
 /ollama
 integration/testdata/models/
+
+# Keep generated benchmark runs local unless they are explicitly archived.
+/benchmarks/results/*
+!/benchmarks/results/rx6600xt-20261217T220912+0800.jsonl
+!/benchmarks/results/rx6600xt-20261218T035323+0800.jsonl
+!/benchmarks/results/rx6600xt-20261218T064524+0800.jsonl
+!/benchmarks/results/correctness-diagnostic-20261218T034152+0800.jsonl
+!/benchmarks/results/rx6600xt-final-20261218.md
+!/benchmarks/results/rx6600xt-final-20261218-*.svg
+
+# Per-task Codex resume checklist.
+/.codex-task-progress.md

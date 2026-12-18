@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-run-hardware bench-report test-mtp-default
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-run-hardware bench-diagnose-correctness bench-report bench-final-report bench-open-final-report test-api-llm-server
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -34,9 +34,18 @@ bench-validate-matrix:
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
 
+bench-diagnose-correctness:
+	python3 scripts/benchmark_matrix.py diagnose
+
 bench-report:
 	python3 scripts/benchmark_matrix.py report
 
-# Focused optimization tests
-test-mtp-default:
-	sh scripts/test_ollama.sh mtp-default
+bench-final-report:
+	python3 scripts/benchmark_final_report.py
+
+bench-open-final-report:
+	python3 scripts/benchmark_final_report.py open
+
+# Go API and inference package tests
+test-api-llm-server:
+	sh scripts/test_ollama.sh api-llm-server
