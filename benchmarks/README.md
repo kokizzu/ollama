@@ -15,6 +15,7 @@ make -s bench-run-hardware
 make -s bench-report
 make -s bench-final-report
 make -s bench-open-final-report
+make -s bench-run-remaining-models
 ```
 
 The requested Qwen tags are stored in the existing model store, defaulting to
@@ -43,6 +44,18 @@ qwen3:1.7b rows from the initial full matrix; the corrected qwen3:30b and
 qwen3.5 runs supersede that matrix's other model rows. The target verifies the
 model manifests before generating the report.
 `bench-open-final-report` opens that report in VSCodium.
+
+`bench-run-remaining-models` compares the already-installed qwen3:4b,
+qwen3:14b, and Nanbeige 3B tags using upstream and fork defaults, three
+alternating repeats, and an 8K context. It includes coding, JSON, prose,
+long-context retrieval, and a benign policy-discussion refusal probe. The
+report records the model-advertised context window when available. The refusal
+probe only measures response vs refusal for that prompt; it is not a general
+claim that a model is uncensored.
+
+Use `bench-plan-remaining-models-schedule` to preview the one-time overnight
+run, `bench-schedule-remaining-models` to queue it, and
+`bench-verify-remaining-models-schedule` to check the local user timer.
 
 The harness reads each model's thinking capabilities from `/api/show`. It uses
 `think=false` when supported and otherwise preserves the model's advertised

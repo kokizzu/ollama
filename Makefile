@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-run-hardware bench-diagnose-correctness bench-report bench-final-report bench-open-final-report test-api-llm-server
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report test-api-llm-server
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -33,6 +33,23 @@ bench-validate-matrix:
 
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
+
+bench-run-remaining-models:
+	OLLAMA_BENCH_MODEL_STORE=/mnt/team512/.ollama/models \
+	OLLAMA_BENCH_MODELS='qwen3:4b,qwen3:14b,nanbeige/Nanbeige4.3-3B:q4_k_m' \
+	OLLAMA_BENCH_VARIANTS='upstream-default,fork-automatic' \
+	OLLAMA_BENCH_REPEATS=3 OLLAMA_BENCH_CONTEXT=8192 \
+	python3 scripts/benchmark_matrix.py run
+	python3 scripts/benchmark_matrix.py report
+
+bench-plan-remaining-models-schedule:
+	sh scripts/schedule_remaining_models.sh plan
+
+bench-schedule-remaining-models:
+	sh scripts/schedule_remaining_models.sh apply
+
+bench-verify-remaining-models-schedule:
+	sh scripts/schedule_remaining_models.sh verify
 
 bench-diagnose-correctness:
 	python3 scripts/benchmark_matrix.py diagnose

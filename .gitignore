@@ -25,6 +25,9 @@ integration/testdata/models/
 !/benchmarks/results/correctness-diagnostic-20261218T034152+0800.jsonl
 !/benchmarks/results/rx6600xt-final-20261218.md
 !/benchmarks/results/rx6600xt-final-20261218-*.svg
+!/benchmarks/results/rx6600xt-20261219T*.jsonl
+!/benchmarks/results/rx6600xt-20261219T*.md
+!/benchmarks/results/rx6600xt-20261219T*.svg
 
 # Per-task Codex resume checklist.
 /.codex-task-progress.md
