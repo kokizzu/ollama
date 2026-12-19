@@ -1,5 +1,9 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report test-api-llm-server
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal test-api-llm-server
+
+OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
+OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
+OLLAMA_REMOVE_MODELS ?= qwen3:4b,nanbeige/Nanbeige4.3-3B:q4_k_m
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -62,6 +66,16 @@ bench-final-report:
 
 bench-open-final-report:
 	python3 scripts/benchmark_final_report.py open
+
+# Local model-store maintenance
+model-store-plan-remove:
+	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_REMOVE_MODELS='$(OLLAMA_REMOVE_MODELS)' OLLAMA_REMOVE_RUNNER='$(OLLAMA_MODEL_STORE_RUNNER)' python3 scripts/manage_model_store.py plan
+
+model-store-remove-reviewed:
+	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_REMOVE_MODELS='$(OLLAMA_REMOVE_MODELS)' OLLAMA_REMOVE_RUNNER='$(OLLAMA_MODEL_STORE_RUNNER)' python3 scripts/manage_model_store.py apply
+
+model-store-verify-removal:
+	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_REMOVE_MODELS='$(OLLAMA_REMOVE_MODELS)' OLLAMA_REMOVE_RUNNER='$(OLLAMA_MODEL_STORE_RUNNER)' python3 scripts/manage_model_store.py verify
 
 # Go API and inference package tests
 test-api-llm-server:

@@ -7,6 +7,7 @@ dist
 build
 .cache
 .gocache
+scripts/__pycache__/
 *.exe
 .idea
 test_data
