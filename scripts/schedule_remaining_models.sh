@@ -2,8 +2,13 @@
 set -eu
 
 ROOT=/home/kyz/go/src/ollama
-UNIT=ollama-remaining-models-20261219
-WHEN='2026-12-19 02:00:00'
+UNIT=${OLLAMA_BENCH_TIMER_UNIT:-ollama-model-comparison-20261220}
+WHEN=${OLLAMA_BENCH_SCHEDULE_AT:-'2026-12-20 03:00:00'}
+MODEL_STORE=${OLLAMA_MODEL_STORE:-/mnt/team512/.ollama/models}
+MODELS=${OLLAMA_BENCH_MODELS:-qwen3:1.7b,qwen3:30b,qwen3.5:4b-mtp-q4_K_M,qwen3.5:9b-q4_K_M,mimo-v2.6:9b-q4_K_M,gemma4:e4b-it-qat}
+VARIANTS=${OLLAMA_BENCH_VARIANTS:-upstream-default,fork-automatic}
+REPEATS=${OLLAMA_BENCH_REPEATS:-3}
+CONTEXT=${OLLAMA_BENCH_CONTEXT:-8192}
 TIMER="${UNIT}.timer"
 
 plan() {
@@ -11,13 +16,14 @@ plan() {
 		"One-time user timer: ${TIMER}" \
 		"Local time: ${WHEN} SGT (UTC+08:00)" \
 		"Working directory: ${ROOT}" \
-		"Command: /usr/bin/make --no-print-directory -s bench-run-remaining-models" \
-		"Models: qwen3:4b, qwen3:14b, nanbeige/Nanbeige4.3-3B:q4_k_m" \
-		"Variants: upstream-default, fork-automatic; 3 alternating repeats; 8192-token context" \
-		"Model store: /mnt/team512/.ollama/models (existing files only; no pull target)" \
+		"Command: /usr/bin/make --no-print-directory -s bench-run-remaining-models OLLAMA_MODEL_STORE=${MODEL_STORE} OLLAMA_BENCH_MODELS=${MODELS} OLLAMA_BENCH_VARIANTS=${VARIANTS} OLLAMA_BENCH_REPEATS=${REPEATS} OLLAMA_BENCH_CONTEXT=${CONTEXT}" \
+		"Models: ${MODELS}" \
+		"Variants: ${VARIANTS}; ${REPEATS} alternating repeats; ${CONTEXT}-token context" \
+		"Model store: ${MODEL_STORE} (must contain every local model tag before the timer fires)" \
+		"Cloud-only DeepSeek is excluded because it has no local model weights." \
 		"The timer runs only in this user's systemd manager. It does not wake a suspended computer."
 	printf '%s\n' \
-		"Apply command: /usr/bin/systemd-run --user --on-calendar='${WHEN}' --unit=${UNIT} --description='Ollama remaining-model benchmark' --working-directory=${ROOT} /usr/bin/make --no-print-directory -s bench-run-remaining-models"
+		"Apply command: /usr/bin/systemd-run --user --on-calendar='${WHEN}' --unit=${UNIT} --description='Ollama full model comparison' --working-directory=${ROOT} /usr/bin/make --no-print-directory -s bench-run-remaining-models OLLAMA_MODEL_STORE=${MODEL_STORE} OLLAMA_BENCH_MODELS=${MODELS} OLLAMA_BENCH_VARIANTS=${VARIANTS} OLLAMA_BENCH_REPEATS=${REPEATS} OLLAMA_BENCH_CONTEXT=${CONTEXT}"
 }
 
 apply() {
@@ -31,9 +37,14 @@ apply() {
 		exit 1
 	fi
 	exec /usr/bin/systemd-run --user --on-calendar="$WHEN" --unit="$UNIT" \
-		--description='Ollama remaining-model benchmark' \
+		--description='Ollama full model comparison' \
 		--working-directory="$ROOT" \
-		/usr/bin/make --no-print-directory -s bench-run-remaining-models
+		/usr/bin/make --no-print-directory -s bench-run-remaining-models \
+		"OLLAMA_MODEL_STORE=$MODEL_STORE" \
+		"OLLAMA_BENCH_MODELS=$MODELS" \
+		"OLLAMA_BENCH_VARIANTS=$VARIANTS" \
+		"OLLAMA_BENCH_REPEATS=$REPEATS" \
+		"OLLAMA_BENCH_CONTEXT=$CONTEXT"
 }
 
 verify() {
@@ -50,7 +61,7 @@ verify() {
 		*) printf 'Timer %s is not active\n' "$TIMER" >&2; exit 1 ;;
 	esac
 	case "$unit_state" in
-		*'NextElapseUSecRealtime='*'2026-12-19 02:00:00'*) ;;
+		*"NextElapseUSecRealtime="*"$WHEN"*) ;;
 		*) printf 'Timer %s is not queued for the intended local time\n' "$TIMER" >&2; exit 1 ;;
 	esac
 }

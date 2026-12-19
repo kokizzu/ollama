@@ -3,6 +3,10 @@
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
+OLLAMA_BENCH_MODELS ?= qwen3:1.7b,qwen3:30b,qwen3.5:4b-mtp-q4_K_M,qwen3.5:9b-q4_K_M,mimo-v2.6:9b-q4_K_M,gemma4:e4b-it-qat
+OLLAMA_BENCH_VARIANTS ?= upstream-default,fork-automatic
+OLLAMA_BENCH_REPEATS ?= 3
+OLLAMA_BENCH_CONTEXT ?= 8192
 OLLAMA_REMOVE_MODELS ?= qwen3:4b,nanbeige/Nanbeige4.3-3B:q4_k_m
 
 bench-plan-baseline:
@@ -39,10 +43,10 @@ bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
 
 bench-run-remaining-models:
-	OLLAMA_BENCH_MODEL_STORE=/mnt/team512/.ollama/models \
-	OLLAMA_BENCH_MODELS='qwen3:4b,qwen3:14b,nanbeige/Nanbeige4.3-3B:q4_k_m' \
-	OLLAMA_BENCH_VARIANTS='upstream-default,fork-automatic' \
-	OLLAMA_BENCH_REPEATS=3 OLLAMA_BENCH_CONTEXT=8192 \
+	OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' \
+	OLLAMA_BENCH_MODELS='$(OLLAMA_BENCH_MODELS)' \
+	OLLAMA_BENCH_VARIANTS='$(OLLAMA_BENCH_VARIANTS)' \
+	OLLAMA_BENCH_REPEATS='$(OLLAMA_BENCH_REPEATS)' OLLAMA_BENCH_CONTEXT='$(OLLAMA_BENCH_CONTEXT)' \
 	python3 scripts/benchmark_matrix.py run
 	python3 scripts/benchmark_matrix.py report
 
