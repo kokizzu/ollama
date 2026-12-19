@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -94,6 +95,14 @@ def layer_references(paths: list[Path]) -> dict[str, set[Path]]:
 
 def format_bytes(value: int) -> str:
     return f"{value / (1024 ** 3):.2f} GiB ({value:,} bytes)"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def plan() -> int:
@@ -189,12 +198,37 @@ def verify() -> int:
     return 0
 
 
+def verify_partials() -> int:
+    digests = [item.strip() for item in os.environ.get("OLLAMA_PARTIAL_DIGESTS", "").split(",") if item.strip()]
+    if not digests:
+        raise ValueError("set OLLAMA_PARTIAL_DIGESTS to explicit sha256 digests")
+
+    blobs_dir = MODEL_STORE / "blobs"
+    for digest in digests:
+        blob = blob_path(digest)
+        partial = blob.with_name(f"{blob.name}-partial")
+        if not partial.is_file():
+            raise FileNotFoundError(f"selected partial model blob is missing: {partial}")
+        actual = sha256_file(partial)
+        expected = digest.partition(":")[2]
+        size = partial.stat().st_size
+        print(f"Partial model blob: {partial}")
+        print(f"Size: {format_bytes(size)}")
+        print(f"Expected sha256: {expected}")
+        print(f"Computed sha256: {actual}")
+        print(f"Content hash matches: {'yes' if actual == expected else 'no'}")
+        for worker in sorted(blobs_dir.glob(f"{partial.name}-*")):
+            print(f"Partial worker state: {worker} ({worker.stat().st_size} bytes)")
+    print("Verification only; no model-store files were changed.")
+    return 0
+
+
 def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in {"plan", "apply", "verify"}:
-        print(f"usage: {sys.argv[0]} {{plan|apply|verify}}", file=sys.stderr)
+    if len(sys.argv) != 2 or sys.argv[1] not in {"plan", "apply", "verify", "verify-partials"}:
+        print(f"usage: {sys.argv[0]} {{plan|apply|verify|verify-partials}}", file=sys.stderr)
         return 2
     try:
-        return {"plan": plan, "apply": apply, "verify": verify}[sys.argv[1]]()
+        return {"plan": plan, "apply": apply, "verify": verify, "verify-partials": verify_partials}[sys.argv[1]]()
     except (OSError, RuntimeError, ValueError, urllib.error.URLError, json.JSONDecodeError) as error:
         print(f"model-store operation failed: {error}", file=sys.stderr)
         return 1
