@@ -43,6 +43,8 @@ bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
 
 bench-run-remaining-models:
+	OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_BENCH_MODELS='$(OLLAMA_BENCH_MODELS)' \
+	python3 scripts/benchmark_matrix.py pull
 	OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' \
 	OLLAMA_BENCH_MODELS='$(OLLAMA_BENCH_MODELS)' \
 	OLLAMA_BENCH_VARIANTS='$(OLLAMA_BENCH_VARIANTS)' \
