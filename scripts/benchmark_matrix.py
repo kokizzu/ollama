@@ -60,8 +60,14 @@ def request_json(url: str, payload: dict[str, Any] | None = None, timeout: int =
     data = None if payload is None else json.dumps(payload).encode()
     headers = {} if data is None else {"Content-Type": "application/json"}
     request = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read())
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        error_body = error.read(4096).decode("utf-8", errors="replace").strip()
+        if error_body:
+            raise RuntimeError(f"Ollama API returned HTTP {error.code}: {error_body}") from error
+        raise
 
 
 def choose_port() -> int:
