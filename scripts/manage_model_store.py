@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections import defaultdict
@@ -74,11 +75,11 @@ def tag_from_path(path: Path) -> str:
     return f"{'/'.join(parts)}:{tag}"
 
 
-def blob_path(digest: str) -> Path:
+def blob_path(digest: str, model_store: Path = MODEL_STORE) -> Path:
     prefix, separator, value = digest.partition(":")
     if prefix != "sha256" or not separator or len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
         raise ValueError(f"unsupported model layer digest: {digest}")
-    return MODEL_STORE / "blobs" / f"{prefix}-{value}"
+    return model_store / "blobs" / f"{prefix}-{value}"
 
 
 def layer_references(paths: list[Path]) -> dict[str, set[Path]]:
@@ -103,6 +104,287 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def write_json_atomic(path: Path, value: dict[str, Any]) -> None:
+    if not path.parent.is_dir():
+        raise FileNotFoundError(f"plan directory is missing: {path.parent}")
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
+        ) as destination:
+            temporary_path = Path(destination.name)
+            json.dump(value, destination, indent=2, sort_keys=True)
+            destination.write("\n")
+            destination.flush()
+            os.fsync(destination.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def partial_plan_paths(quarantine_root: Path) -> dict[str, Any]:
+    digests = [item.strip() for item in os.environ.get("OLLAMA_PARTIAL_DIGESTS", "").split(",") if item.strip()]
+    if not digests:
+        raise ValueError("set OLLAMA_PARTIAL_DIGESTS to explicit sha256 digests")
+    if len(digests) != len(set(digests)):
+        raise ValueError("OLLAMA_PARTIAL_DIGESTS contains duplicate digests")
+
+    model_store = MODEL_STORE.resolve()
+    blobs_dir = model_store / "blobs"
+    entries: list[dict[str, Any]] = []
+    destinations: set[Path] = set()
+    sources: set[Path] = set()
+    for digest in digests:
+        blob = blob_path(digest, model_store)
+        partial = blob.with_name(f"{blob.name}-partial")
+        if not partial.is_file() or partial.is_symlink():
+            raise FileNotFoundError(f"selected partial model blob is missing or unsafe: {partial}")
+        files = [partial, *sorted(blobs_dir.glob(f"{partial.name}-*"))]
+        for source in files:
+            if not source.is_file() or source.is_symlink():
+                raise ValueError(f"partial worker state is not a regular file: {source}")
+            resolved_source = source.resolve()
+            if not resolved_source.is_relative_to(blobs_dir.resolve()):
+                raise ValueError(f"partial file escapes the model blob directory: {source}")
+            destination = quarantine_root / source.name
+            if destination in destinations or resolved_source in sources:
+                raise ValueError("partial quarantine selection contains duplicate paths")
+            destinations.add(destination)
+            sources.add(resolved_source)
+            metadata = source.stat()
+            entries.append(
+                {
+                    "source": str(resolved_source),
+                    "destination": str(destination),
+                    "size": metadata.st_size,
+                    "mtime_ns": metadata.st_mtime_ns,
+                    "sha256": sha256_file(source),
+                    "moved": False,
+                }
+            )
+
+    return {
+        "schema_version": 1,
+        "state": "planned",
+        "model_store": str(model_store),
+        "quarantine_root": str(quarantine_root),
+        "digests": digests,
+        "files": entries,
+    }
+
+
+def load_partial_plan(plan_path: Path, model_store: Path = MODEL_STORE) -> dict[str, Any]:
+    plan_path = plan_path.expanduser()
+    if plan_path.is_symlink() or not plan_path.is_file():
+        raise FileNotFoundError(f"partial quarantine plan is missing or unsafe: {plan_path}")
+    plan_path = plan_path.resolve()
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if not isinstance(plan, dict) or plan.get("schema_version") != 1:
+        raise ValueError(f"unsupported partial quarantine plan: {plan_path}")
+    if plan.get("model_store") != str(model_store.resolve()):
+        raise ValueError("partial quarantine plan targets a different model store")
+    if plan.get("plan_path") != str(plan_path.resolve()):
+        raise ValueError("partial quarantine plan was moved or renamed")
+    if not isinstance(plan.get("files"), list) or not plan["files"]:
+        raise ValueError("partial quarantine plan has no selected files")
+    validate_plan_entries(plan, model_store)
+    return plan
+
+
+def validate_plan_entries(plan: dict[str, Any], model_store: Path = MODEL_STORE) -> None:
+    model_store = model_store.resolve()
+    blobs_dir = (model_store / "blobs").resolve()
+    quarantine_root = Path(str(plan.get("quarantine_root", ""))).resolve()
+    if quarantine_root.is_relative_to(model_store):
+        raise ValueError("quarantine directory must be outside the active model store")
+    plan_path = Path(str(plan.get("plan_path", ""))).resolve()
+    if plan_path.is_relative_to(model_store) or plan_path.is_relative_to(quarantine_root):
+        raise ValueError("partial quarantine plan must be outside the model store and quarantine directory")
+    digests = plan.get("digests")
+    if not isinstance(digests, list) or not digests or len(digests) != len(set(digests)):
+        raise ValueError("partial quarantine plan has invalid digest selection")
+    partial_names: set[str] = set()
+    for digest in digests:
+        blob = blob_path(str(digest), model_store)
+        partial = blob.with_name(f"{blob.name}-partial")
+        partial_names.add(partial.name)
+
+    planned_sources: set[Path] = set()
+    planned_destinations: set[Path] = set()
+    for entry in plan["files"]:
+        if not isinstance(entry, dict):
+            raise ValueError("partial quarantine plan has an invalid file entry")
+        source = Path(str(entry.get("source", ""))).resolve()
+        destination = Path(str(entry.get("destination", ""))).resolve()
+        if source.parent != blobs_dir:
+            raise ValueError(f"planned source is outside the blob directory: {source}")
+        if not any(source.name == partial_name or source.name.startswith(f"{partial_name}-") for partial_name in partial_names):
+            raise ValueError(f"planned source is not one of the selected partial files: {source}")
+        if destination.parent != quarantine_root:
+            raise ValueError(f"planned destination is outside the quarantine directory: {destination}")
+        if destination != quarantine_root / source.name:
+            raise ValueError(f"planned destination does not match its source filename: {destination}")
+        if source in planned_sources:
+            raise ValueError(f"duplicate source path in partial quarantine plan: {source}")
+        if destination in planned_destinations:
+            raise ValueError(f"duplicate destination path in partial quarantine plan: {destination}")
+        planned_sources.add(source)
+        planned_destinations.add(destination)
+
+
+def validate_plan_sources(plan: dict[str, Any], model_store: Path = MODEL_STORE) -> None:
+    validate_plan_entries(plan, model_store)
+    blobs_dir = (model_store.resolve() / "blobs").resolve()
+    expected_sources: set[Path] = set()
+    for digest in plan.get("digests", []):
+        blob = blob_path(str(digest), model_store.resolve())
+        partial = blob.with_name(f"{blob.name}-partial")
+        expected_sources.add(partial.resolve())
+        expected_sources.update(path.resolve() for path in sorted(blobs_dir.glob(f"{partial.name}-*")))
+    planned_sources = {Path(str(entry["source"])).resolve() for entry in plan["files"]}
+    if planned_sources != expected_sources:
+        raise RuntimeError("partial files changed since planning; create and review a new plan")
+
+    for entry in plan["files"]:
+        source = Path(str(entry["source"]))
+        metadata = source.stat()
+        if source.is_symlink() or metadata.st_size != int(entry["size"]) or metadata.st_mtime_ns != int(entry["mtime_ns"]):
+            raise RuntimeError(f"partial file changed since planning: {source}")
+        if sha256_file(source) != entry["sha256"]:
+            raise RuntimeError(f"partial file content changed since planning: {source}")
+
+
+def plan_partials() -> int:
+    plan_path = Path(os.environ.get("OLLAMA_PARTIAL_PLAN", "")).expanduser()
+    quarantine_root = Path(os.environ.get("OLLAMA_PARTIAL_QUARANTINE_ROOT", "")).expanduser()
+    if not os.environ.get("OLLAMA_PARTIAL_PLAN") or not os.environ.get("OLLAMA_PARTIAL_QUARANTINE_ROOT"):
+        raise ValueError("set OLLAMA_PARTIAL_PLAN and OLLAMA_PARTIAL_QUARANTINE_ROOT")
+    if plan_path.exists() or plan_path.is_symlink() or quarantine_root.exists() or quarantine_root.is_symlink():
+        raise FileExistsError("partial quarantine plan or destination already exists")
+    plan_path = plan_path.resolve()
+    quarantine_root = quarantine_root.resolve()
+    if quarantine_root.parent.stat().st_dev != (MODEL_STORE / "blobs").stat().st_dev:
+        raise ValueError("quarantine destination must be on the model store filesystem")
+
+    plan = partial_plan_paths(quarantine_root)
+    model_store = MODEL_STORE.resolve()
+    if plan_path.is_relative_to(model_store) or plan_path.is_relative_to(quarantine_root):
+        raise ValueError("partial quarantine plan must be outside the model store and quarantine directory")
+    plan["plan_path"] = str(plan_path)
+    validate_plan_entries(plan, MODEL_STORE)
+    write_json_atomic(plan_path, plan)
+    print(f"Plan file: {plan_path}")
+    print(f"Model store: {plan['model_store']}")
+    print(f"Quarantine directory: {quarantine_root}")
+    print("Exact reviewed moves:")
+    for entry in plan["files"]:
+        print(f"  {entry['source']} -> {entry['destination']} ({format_bytes(int(entry['size']))}; sha256 {entry['sha256']})")
+    print(f"Total selected files: {len(plan['files'])}")
+    print("Plan only; model-store files were not moved.")
+    return 0
+
+
+def quarantine_partials() -> int:
+    plan_path = Path(os.environ.get("OLLAMA_PARTIAL_PLAN", "")).expanduser()
+    if not os.environ.get("OLLAMA_PARTIAL_PLAN"):
+        raise ValueError("set OLLAMA_PARTIAL_PLAN to the reviewed plan file")
+    plan = load_partial_plan(plan_path, MODEL_STORE)
+    plan_path = plan_path.resolve()
+    if plan.get("state") not in {"planned", "quarantining"}:
+        raise ValueError(f"partial quarantine plan is not pending: {plan.get('state')}")
+    quarantine_root = Path(str(plan["quarantine_root"]))
+    if plan.get("state") == "planned":
+        validate_plan_sources(plan, MODEL_STORE)
+        if quarantine_root.exists() or quarantine_root.is_symlink():
+            raise FileExistsError(f"quarantine destination already exists: {quarantine_root}")
+        plan["state"] = "quarantining"
+        write_json_atomic(plan_path, plan)
+
+    if quarantine_root.is_symlink() or (quarantine_root.exists() and not quarantine_root.is_dir()):
+        raise ValueError(f"quarantine destination is not a directory: {quarantine_root}")
+    if not quarantine_root.exists():
+        quarantine_root.mkdir()
+    if quarantine_root.stat().st_dev != (MODEL_STORE / "blobs").stat().st_dev:
+        raise ValueError("quarantine destination is not on the model store filesystem")
+
+    expected_destinations = {Path(str(entry["destination"])) for entry in plan["files"]}
+    if any(path not in expected_destinations for path in quarantine_root.iterdir()):
+        raise ValueError(f"quarantine directory contains unplanned files: {quarantine_root}")
+    for entry in plan["files"]:
+        source = Path(str(entry["source"]))
+        destination = Path(str(entry["destination"]))
+        source_exists = source.exists()
+        destination_exists = destination.exists()
+        if destination.is_symlink():
+            raise RuntimeError(f"quarantine destination is a symlink: {destination}")
+        if source_exists == destination_exists:
+            raise RuntimeError(f"partial file has an ambiguous source/quarantine state: {source}")
+        current = source if source_exists else destination
+        metadata = current.stat()
+        if current.is_symlink() or metadata.st_size != int(entry["size"]) or sha256_file(current) != entry["sha256"]:
+            raise RuntimeError(f"partial file changed since planning: {current}")
+        if source_exists:
+            if metadata.st_mtime_ns != int(entry["mtime_ns"]):
+                raise RuntimeError(f"partial file modification time changed since planning: {source}")
+            os.replace(source, destination)
+        entry["moved"] = True
+        write_json_atomic(plan_path, plan)
+
+    plan["state"] = "quarantined"
+    write_json_atomic(plan_path, plan)
+    print(f"Quarantined {len(plan['files'])} reviewed files under {quarantine_root}")
+    print(f"Rollback: make -s model-store-rollback-partials OLLAMA_MODEL_STORE={MODEL_STORE} OLLAMA_PARTIAL_PLAN={plan_path}")
+    return 0
+
+
+def rollback_partials() -> int:
+    plan_path = Path(os.environ.get("OLLAMA_PARTIAL_PLAN", "")).expanduser()
+    if not os.environ.get("OLLAMA_PARTIAL_PLAN"):
+        raise ValueError("set OLLAMA_PARTIAL_PLAN to the quarantine plan file")
+    plan = load_partial_plan(plan_path, MODEL_STORE)
+    plan_path = plan_path.resolve()
+    if plan.get("state") not in {"quarantining", "quarantined"}:
+        raise ValueError(f"partial quarantine plan is not recoverable: {plan.get('state')}")
+
+    quarantine_root = Path(str(plan["quarantine_root"]))
+    if quarantine_root.is_symlink() or (quarantine_root.exists() and not quarantine_root.is_dir()):
+        raise ValueError(f"quarantine destination is not a safe directory: {quarantine_root}")
+    if quarantine_root.exists():
+        expected_destinations = {Path(str(entry["destination"])) for entry in plan["files"]}
+        if any(path not in expected_destinations for path in quarantine_root.iterdir()):
+            raise ValueError(f"quarantine directory contains unplanned files: {quarantine_root}")
+    for entry in plan["files"]:
+        source = Path(str(entry["source"]))
+        destination = Path(str(entry["destination"]))
+        source_exists = source.exists()
+        destination_exists = destination.exists()
+        if source_exists == destination_exists:
+            raise RuntimeError(f"partial file has an ambiguous source/quarantine state: {source}")
+        current = source if source_exists else destination
+        metadata = current.stat()
+        if current.is_symlink() or metadata.st_size != int(entry["size"]) or sha256_file(current) != entry["sha256"]:
+            raise RuntimeError(f"partial content changed since planning: {current}")
+
+    for entry in plan["files"]:
+        source = Path(str(entry["source"]))
+        destination = Path(str(entry["destination"]))
+        if destination.exists():
+            os.replace(destination, source)
+        entry["moved"] = False
+        write_json_atomic(plan_path, plan)
+    plan["state"] = "rolled_back"
+    write_json_atomic(plan_path, plan)
+    if quarantine_root.exists():
+        quarantine_root.rmdir()
+    print(f"Restored {len(plan['files'])} exact partial files; quarantine directory is empty.")
+    return 0
 
 
 def plan() -> int:
@@ -224,11 +506,20 @@ def verify_partials() -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in {"plan", "apply", "verify", "verify-partials"}:
-        print(f"usage: {sys.argv[0]} {{plan|apply|verify|verify-partials}}", file=sys.stderr)
+    modes = {
+        "plan": plan,
+        "apply": apply,
+        "verify": verify,
+        "verify-partials": verify_partials,
+        "plan-partials": plan_partials,
+        "quarantine-partials": quarantine_partials,
+        "rollback-partials": rollback_partials,
+    }
+    if len(sys.argv) != 2 or sys.argv[1] not in modes:
+        print(f"usage: {sys.argv[0]} {{{','.join(modes)}}}", file=sys.stderr)
         return 2
     try:
-        return {"plan": plan, "apply": apply, "verify": verify, "verify-partials": verify_partials}[sys.argv[1]]()
+        return modes[sys.argv[1]]()
     except (OSError, RuntimeError, ValueError, urllib.error.URLError, json.JSONDecodeError) as error:
         print(f"model-store operation failed: {error}", file=sys.stderr)
         return 1

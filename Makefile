@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials test-api-llm-server
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -88,6 +88,15 @@ model-store-verify-removal:
 
 model-store-verify-partials:
 	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_PARTIAL_DIGESTS='$(OLLAMA_PARTIAL_DIGESTS)' python3 scripts/manage_model_store.py verify-partials
+
+model-store-plan-partial-quarantine:
+	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_PARTIAL_DIGESTS='$(OLLAMA_PARTIAL_DIGESTS)' OLLAMA_PARTIAL_PLAN='$(OLLAMA_PARTIAL_PLAN)' OLLAMA_PARTIAL_QUARANTINE_ROOT='$(OLLAMA_PARTIAL_QUARANTINE_ROOT)' python3 scripts/manage_model_store.py plan-partials
+
+model-store-quarantine-partials:
+	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_PARTIAL_PLAN='$(OLLAMA_PARTIAL_PLAN)' python3 scripts/manage_model_store.py quarantine-partials
+
+model-store-rollback-partials:
+	PYTHONDONTWRITEBYTECODE=1 OLLAMA_BENCH_MODEL_STORE='$(OLLAMA_MODEL_STORE)' OLLAMA_PARTIAL_PLAN='$(OLLAMA_PARTIAL_PLAN)' python3 scripts/manage_model_store.py rollback-partials
 
 # Go API and inference package tests
 test-api-llm-server:
