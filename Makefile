@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -22,7 +22,10 @@ bench-probe-vulkan-flash:
 	sh scripts/bench_ollama.sh probe-vulkan baseline flash
 
 bench-verify-baseline:
-	sh scripts/bench_ollama.sh verify-baseline baseline
+	sh scripts/bench_ollama.sh verify-vulkan baseline
+
+bench-verify-fork-vulkan:
+	sh scripts/bench_ollama.sh verify-vulkan fork
 
 bench-build-baseline:
 	sh scripts/bench_ollama.sh build baseline

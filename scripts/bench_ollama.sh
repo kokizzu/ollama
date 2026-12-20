@@ -278,11 +278,16 @@ probe-vulkan)
 			;;
 	esac
 	;;
-	verify-baseline)
-		backend_library="$baseline_dir/lib/ollama/vulkan/libggml-vulkan.so"
-		server_binary="$baseline_dir/lib/ollama/llama-server"
+	verify-vulkan)
+		if [ "$variant" = "baseline" ]; then
+			backend_dir=$baseline_dir
+		else
+			backend_dir=$fork_dir
+		fi
+		backend_library="$backend_dir/lib/ollama/vulkan/libggml-vulkan.so"
+		server_binary="$backend_dir/lib/ollama/llama-server"
 		if [ ! -x "$server_binary" ] || [ ! -f "$backend_library" ]; then
-			printf 'baseline llama-server or Vulkan backend is missing; run bench-build-baseline first\n' >&2
+			printf '%s llama-server or Vulkan backend is missing; build it first\n' "$variant" >&2
 			exit 1
 		fi
 		printf 'source_commit=%s\n' "$source_commit"
