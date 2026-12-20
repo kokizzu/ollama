@@ -1066,14 +1066,274 @@ def median(values: list[float]) -> float | None:
     return round(statistics.median(values), 3) if values else None
 
 
+def delta_percent(value: float | None, reference: float | None, higher_is_better: bool) -> str:
+    if value is None or reference is None or value <= 0 or reference <= 0:
+        return "—"
+    ratio = value / reference if higher_is_better else reference / value
+    return f"{(ratio - 1) * 100:+.1f}%"
+
+
 def repeat_coverage(items: list[dict[str, Any]], expected_repeats: int) -> tuple[str, str]:
     denominator = expected_repeats if expected_repeats > 0 else len(items)
     passing = sum(item.get("correct") is True for item in items)
     return f"{len(items)}/{denominator}", f"{passing}/{denominator}"
 
 
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    records = []
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"invalid JSON in {path.name} at line {line_number}: {error.msg}") from error
+        if not isinstance(record, dict):
+            raise RuntimeError(f"expected a JSON object in {path.name} at line {line_number}")
+        records.append(record)
+    return records
+
+
+def optimization_gate_summary(records: list[dict[str, Any]], expected_repeats: int) -> list[dict[str, Any]]:
+    core_workloads = ("coding", "json", "long_context", "prose")
+    baseline_rows: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    candidate_rows: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    sessions: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    candidates: set[tuple[str, str]] = set()
+    for record in records:
+        if record.get("record_type") == "measurement":
+            key = (str(record.get("model", "")), str(record.get("variant", "")))
+            if key[1] == "upstream-default":
+                baseline_rows[key].append(record)
+            elif key[1] != "fork-automatic":
+                candidate_rows[key].append(record)
+                candidates.add(key)
+        elif record.get("record_type") == "session":
+            key = (str(record.get("model", "")), str(record.get("variant", "")))
+            sessions[key].append(record)
+            if key[1] not in {"upstream-default", "fork-automatic"}:
+                candidates.add(key)
+
+    output = []
+    max_swap_bytes = 64 * 1024 * 1024
+    for model, variant in sorted(candidates):
+        deltas_by_workload: dict[str, list[float]] = {}
+        data_complete = True
+        correctness_ok = True
+        for workload in core_workloads:
+            baseline = {
+                int(item["repeat"]): item
+                for item in baseline_rows.get((model, "upstream-default"), [])
+                if item.get("workload") == workload and item.get("repeat") is not None
+            }
+            candidate = {
+                int(item["repeat"]): item
+                for item in candidate_rows.get((model, variant), [])
+                if item.get("workload") == workload and item.get("repeat") is not None
+            }
+            if len(baseline) != expected_repeats or len(candidate) != expected_repeats or set(baseline) != set(candidate):
+                data_complete = False
+                correctness_ok = False
+                continue
+            paired_deltas = []
+            for repeat in sorted(baseline):
+                base = baseline[repeat]
+                current = candidate[repeat]
+                base_speed = base.get("generation_tokens_per_second")
+                current_speed = current.get("generation_tokens_per_second")
+                if not isinstance(base_speed, (int, float)) or not isinstance(current_speed, (int, float)) or base_speed <= 0:
+                    data_complete = False
+                    continue
+                paired_deltas.append((float(current_speed) / float(base_speed) - 1) * 100)
+            if len(paired_deltas) != expected_repeats:
+                data_complete = False
+            else:
+                deltas_by_workload[workload] = paired_deltas
+            baseline_correct = sum(item.get("correct") is True for item in baseline.values())
+            candidate_correct = sum(item.get("correct") is True for item in candidate.values())
+            if candidate_correct < baseline_correct:
+                correctness_ok = False
+
+        all_workloads = {
+            str(item.get("workload"))
+            for setting in ((model, "upstream-default"), (model, variant))
+            for item in (baseline_rows if setting[1] == "upstream-default" else candidate_rows).get(setting, [])
+            if item.get("workload")
+        }
+        for workload in all_workloads:
+            baseline = [
+                item for item in baseline_rows.get((model, "upstream-default"), [])
+                if item.get("workload") == workload
+            ]
+            candidate = [
+                item for item in candidate_rows.get((model, variant), [])
+                if item.get("workload") == workload
+            ]
+            if len(baseline) != expected_repeats or len(candidate) != expected_repeats:
+                correctness_ok = False
+                continue
+            if sum(item.get("correct") is True for item in candidate) < sum(
+                item.get("correct") is True for item in baseline
+            ):
+                correctness_ok = False
+
+        repeatable_gain_workloads = [
+            workload
+            for workload, deltas in deltas_by_workload.items()
+            if len(deltas) == expected_repeats and all(delta >= 5 for delta in deltas)
+        ]
+        median_deltas = [statistics.median(values) for values in deltas_by_workload.values() if values]
+        worst_regression = min(median_deltas) if median_deltas else None
+        no_major_regression = (
+            len(deltas_by_workload) == len(core_workloads)
+            and all(statistics.median(values) >= -3 for values in deltas_by_workload.values())
+        )
+        setting_sessions = sessions.get((model, variant), [])
+        completed_sessions = len(setting_sessions) == expected_repeats and all(
+            not item.get("failure")
+            and not item.get("workload_failure")
+            and not re.search(r"out of memory|out-of-memory|\bOOM\b", str(item.get("runner_log_excerpt", "")), re.IGNORECASE)
+            for item in setting_sessions
+        )
+        gpu_verified = len(setting_sessions) == expected_repeats and all(
+            item.get("gpu_verification") == "Vulkan offload and GPU busy counter observed"
+            for item in setting_sessions
+        )
+        swap_values = [
+            float(item["swap_io_delta_bytes"])
+            for item in setting_sessions
+            if isinstance(item.get("swap_io_delta_bytes"), (int, float))
+        ]
+        swap_ok = len(swap_values) == expected_repeats and max(swap_values, default=max_swap_bytes + 1) <= max_swap_bytes
+        conditions = [
+            (data_complete, "incomplete core measurements"),
+            (bool(repeatable_gain_workloads), "no core workload improved by at least 5% in every repeat"),
+            (no_major_regression, "a core workload median regressed by more than 3%"),
+            (correctness_ok, "correctness fell below upstream or is incomplete"),
+            (completed_sessions, "sessions failed or repeat coverage is incomplete"),
+            (gpu_verified, "Vulkan/GPU activity was not verified in every session"),
+            (swap_ok, "swap I/O exceeded 64 MiB per session or telemetry is missing"),
+        ]
+        reasons = [reason for passed, reason in conditions if not passed]
+        output.append({
+            "model": model,
+            "variant": variant,
+            "repeatable_gain_workloads": repeatable_gain_workloads,
+            "worst_regression_pct": worst_regression,
+            "correctness_ok": correctness_ok,
+            "completed_sessions": completed_sessions,
+            "gpu_verified": gpu_verified,
+            "max_swap_mib": max(swap_values) / (1024 * 1024) if swap_values else None,
+            "eligible": not reasons,
+            "reasons": reasons,
+        })
+    return output
+
+
+def merge_benchmark_results(input_paths: list[Path], output_path: Path) -> tuple[Path, Path, Path]:
+    if len(input_paths) < 2:
+        raise RuntimeError("merge-report needs two or more sweep JSONL files with matched default controls")
+    normalized_inputs = [path.resolve() for path in input_paths]
+    if len(set(normalized_inputs)) != len(normalized_inputs):
+        raise RuntimeError("merge-report input files must be unique")
+    output_path = output_path.resolve()
+    if output_path in normalized_inputs or output_path.suffix != ".jsonl":
+        raise RuntimeError("merged output must be a new .jsonl file")
+
+    source_records = [read_jsonl(path) for path in normalized_inputs]
+    source_metadata = [next((record for record in records if record.get("record_type") == "metadata"), None) for records in source_records]
+    if any(item is None for item in source_metadata):
+        raise RuntimeError("every input must contain a metadata record")
+    anchor = source_metadata[0]
+    comparable_fields = ("baseline_commit", "fork_commit", "llama_cpp_version", "repeats", "context_length")
+    seen_models: set[str] = set()
+    for path, metadata, run_records in zip(normalized_inputs, source_metadata, source_records):
+        mismatches = [field for field in comparable_fields if metadata.get(field) != anchor.get(field)]
+        if mismatches:
+            raise RuntimeError(f"cannot merge {path.name}: benchmark settings differ for {', '.join(mismatches)}")
+        variants = set(metadata.get("variants", []))
+        if not {"upstream-default", "fork-automatic"}.issubset(variants):
+            raise RuntimeError(f"{path.name} is missing matched upstream-default and fork-automatic controls")
+        run_models = set(str(model) for model in metadata.get("models", []))
+        overlap = sorted(seen_models & run_models)
+        if overlap:
+            raise RuntimeError(
+                f"cannot merge overlapping model runs for {', '.join(overlap)}; use the controls from each model's sweep"
+            )
+        seen_models.update(run_models)
+
+    merged_variants: list[str] = []
+    all_models: list[str] = []
+    records: list[dict[str, Any]] = []
+    source_runs = []
+    for path, metadata, run_records in zip(normalized_inputs, source_metadata, source_records):
+        try:
+            display_path = str(path.relative_to(ROOT))
+        except ValueError:
+            display_path = str(path)
+        source_runs.append({
+            "file": display_path,
+            "started_at": metadata.get("started_at"),
+            "models": metadata.get("models", []),
+            "variants": metadata.get("variants", []),
+            "repeats": metadata.get("repeats"),
+            "context_length": metadata.get("context_length"),
+        })
+        for variant in metadata.get("variants", []):
+            if variant not in merged_variants:
+                merged_variants.append(variant)
+        for model in metadata.get("models", []):
+            if model not in all_models:
+                all_models.append(model)
+        for record in run_records:
+            record_type = record.get("record_type")
+            if record_type == "metadata":
+                continue
+            records.append(record)
+
+    model_variants: dict[str, list[str]] = defaultdict(list)
+    for record in records:
+        if record.get("record_type") in {"measurement", "session"}:
+            model = str(record.get("model", ""))
+            variant = str(record.get("variant", ""))
+            if variant and variant not in model_variants[model]:
+                model_variants[model].append(variant)
+    for record in records:
+        if record.get("record_type") == "model":
+            record["benchmark_variants"] = model_variants.get(str(record.get("model", "")), [])
+
+    merged_metadata = dict(anchor)
+    merged_metadata["models"] = all_models
+    merged_metadata["variants"] = merged_variants
+    merged_metadata["merged_result_files"] = []
+    for path in normalized_inputs:
+        try:
+            merged_metadata["merged_result_files"].append(str(path.relative_to(ROOT)))
+        except ValueError:
+            merged_metadata["merged_result_files"].append(str(path))
+    merged_metadata["source_runs"] = source_runs
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=output_path.parent, prefix=f".{output_path.name}.", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(json.dumps(merged_metadata, sort_keys=True) + "\n")
+            for record in records:
+                temporary.write(json.dumps(record, sort_keys=True) + "\n")
+        os.replace(temporary_path, output_path)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+    report_path = output_path.with_suffix(".md")
+    chart_path = output_path.with_suffix(".svg")
+    generate_report(output_path, report_path, chart_path)
+    return output_path, report_path, chart_path
+
+
 def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> None:
-    records = [json.loads(line) for line in results_path.read_text(encoding="utf-8").splitlines() if line]
+    records = read_jsonl(results_path)
     metadata = next((item for item in records if item.get("record_type") == "metadata"), {})
     measurements = [item for item in records if item.get("record_type") == "measurement"]
     sessions = [item for item in records if item.get("record_type") == "session"]
@@ -1097,7 +1357,7 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
         f"Pinned llama.cpp: `{metadata.get('llama_cpp_version', 'unknown')}`",
         f"Repeats: {metadata.get('repeats', 'unknown')}; context: {metadata.get('context_length', 'unknown')} tokens.",
         "",
-        "The first request in each fresh benchmark process is labeled `cold_model_load`; later prompts are warm. The OS page cache is not flushed. Generation speedup is `(variant / upstream - 1) × 100`; latency speedup is `(upstream / variant - 1) × 100`. Cache hit rate estimates saved input tokens by comparing the initial long-context request with one identical repeat.",
+        "The first request in each fresh benchmark process is labeled `cold_model_load`; later prompts are warm. Workload order rotates across repeats, so a given workload can have both cold and warm samples. The OS page cache is not flushed. Throughput improvement is `(variant / upstream - 1) × 100`; latency and memory improvement is `(upstream / variant - 1) × 100`. Cache hit rate estimates saved input tokens by comparing the initial long-context request with one identical repeat.",
         "Runner PSS includes the Ollama process and its llama-server descendants. Values below 512 MiB are omitted because they indicate that the model runner was not included in the sample. `MemAvailable` and swap I/O are host-wide measurements.",
         "",
         "The benchmark uses each model's advertised thinking settings: it disables thinking when supported and otherwise preserves the model default. TTFT starts at the first reasoning or answer token; correctness checks inspect answer content separately from the `thinking` field. qwen3:30b uses a 2,048-token cap for coding, JSON, and prose because diagnostics showed its 1,024-token coding cap was entirely consumed by reasoning; long-context uses 512 tokens. Other models use the caps in the prompt file.",
@@ -1117,6 +1377,7 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
     variants = sorted(metadata.get("variants", [])) or sorted({key[1] for key in grouped})
     for model in models:
         traits = model_metadata.get(model, {})
+        model_variants = sorted(traits.get("benchmark_variants", variants))
         generation_limits = traits.get("generation_limits", {})
         workloads = sorted(
             set(generation_limits)
@@ -1129,31 +1390,39 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             f"Advertised context window: `{traits.get('advertised_context_length') or 'not reported'}` tokens; benchmark context: `{metadata.get('context_length', 'unknown')}` tokens.",
             f"Generation caps: `{generation_limits}`.",
             "",
-            "| Variant | Workload | Gen tok/s | Δ gen | Prefill tok/s | TTFT s | Total s | Measured | Correct |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+            "| Variant | Workload | Gen tok/s | Δ gen | Cold gen tok/s | Warm gen tok/s | Prefill tok/s | Δ prefill | TTFT s | Δ TTFT | Total s | Δ total | Measured | Correct |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
-        baseline_by_workload: dict[str, float] = {}
+        baseline_by_workload: dict[str, dict[str, float | None]] = {}
         for (candidate, variant, workload), items in grouped.items():
             if candidate != model or variant != "upstream-default":
                 continue
-            value = median([float(item["generation_tokens_per_second"]) for item in items if item.get("generation_tokens_per_second") is not None])
-            if value is not None:
-                baseline_by_workload[workload] = value
-        for variant in variants:
+            baseline_by_workload[workload] = {
+                "gen": median([float(item["generation_tokens_per_second"]) for item in items if item.get("generation_tokens_per_second") is not None]),
+                "prefill": median([float(item["prefill_tokens_per_second"]) for item in items if item.get("prefill_tokens_per_second") is not None]),
+                "ttft": median([float(item["first_token_seconds"]) for item in items if item.get("first_token_seconds") is not None]),
+                "total": median([float(item["total_duration_seconds"]) for item in items if item.get("total_duration_seconds") is not None]),
+            }
+        for variant in model_variants:
             for workload in workloads:
                 items = grouped.get((model, variant, workload), [])
                 gen = median([float(item["generation_tokens_per_second"]) for item in items if item.get("generation_tokens_per_second") is not None])
+                cold_gen = median([float(item["generation_tokens_per_second"]) for item in items if item.get("phase") == "cold_model_load" and item.get("generation_tokens_per_second") is not None])
+                warm_gen = median([float(item["generation_tokens_per_second"]) for item in items if item.get("phase") == "warm" and item.get("generation_tokens_per_second") is not None])
                 prefill = median([float(item["prefill_tokens_per_second"]) for item in items if item.get("prefill_tokens_per_second") is not None])
                 ttft = median([float(item["first_token_seconds"]) for item in items if item.get("first_token_seconds") is not None])
                 total = median([float(item["total_duration_seconds"]) for item in items if item.get("total_duration_seconds") is not None])
-                ref = baseline_by_workload.get(workload)
-                delta = f"{(gen / ref - 1) * 100:+.1f}%" if gen is not None and ref else "—"
+                reference = baseline_by_workload.get(workload, {})
+                delta_gen = delta_percent(gen, reference.get("gen"), True)
+                delta_prefill = delta_percent(prefill, reference.get("prefill"), True)
+                delta_ttft = delta_percent(ttft, reference.get("ttft"), False)
+                delta_total = delta_percent(total, reference.get("total"), False)
                 expected_repeats = int(metadata.get("repeats") or 0)
                 measured, correct = repeat_coverage(items, expected_repeats)
-                values = [gen, prefill, ttft, total]
+                values = [gen, cold_gen, warm_gen, prefill, ttft, total]
                 formatted = [f"{value:.2f}" if value is not None else "—" for value in values]
-                lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {measured} | {correct} |")
-        refusal_variants = variants if "refusal_probe" in workloads else []
+                lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta_gen} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {delta_prefill} | {formatted[4]} | {delta_ttft} | {formatted[5]} | {delta_total} | {measured} | {correct} |")
+        refusal_variants = model_variants if "refusal_probe" in workloads else []
         if refusal_variants:
             lines.extend([
                 "",
@@ -1169,12 +1438,20 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
                 example = example.replace("|", "\\|").replace("\n", " ")[:220]
                 probe_count = f"{refused}/{len(items)}" if items else "not measured"
                 lines.append(f"| {variant} | {probe_count} | {example} |")
-        lines.extend(["", "| Variant | Outcome | VRAM peak MiB | VRAM delta MiB | RAM PSS peak MiB | MemAvailable min MiB | Swap I/O MiB | Cache hit estimate | GPU/backend verification |", "|---|---|---:|---:|---:|---:|---:|---:|---|"])
-        session_variants = sorted(set(variants) | {variant for candidate, variant in session_group if candidate == model})
+        lines.extend(["", "| Variant | Outcome | VRAM peak MiB | Δ VRAM | VRAM delta MiB | RAM PSS peak MiB | Δ RAM PSS | MemAvailable min MiB | Swap I/O MiB | Cache hit estimate | GPU/backend verification |", "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"])
+        session_variants = sorted(set(model_variants) | {variant for candidate, variant in session_group if candidate == model})
+        baseline_sessions = session_group.get((model, "upstream-default"), [])
+        baseline_vram = median([float(item["vram_peak_bytes"]) / (1024 * 1024) for item in baseline_sessions if item.get("vram_peak_bytes") is not None])
+        baseline_ram = median([
+            float(item["runner_ram_pss_peak_bytes"]) / (1024 * 1024)
+            for item in baseline_sessions
+            if isinstance(item.get("runner_ram_pss_peak_bytes"), (int, float))
+            and float(item["runner_ram_pss_peak_bytes"]) >= 512 * 1024 * 1024
+        ])
         for variant in session_variants:
             items = session_group.get((model, variant), [])
             if not items:
-                lines.append(f"| {variant} | no session data | — | — | — | — | — | — | unknown |")
+                lines.append(f"| {variant} | no session data | — | — | — | — | — | — | — | — | unknown |")
                 continue
             vram = median([float(item["vram_peak_bytes"]) / (1024 * 1024) for item in items if item.get("vram_peak_bytes") is not None])
             vram_delta = median([float(item["vram_delta_bytes"]) / (1024 * 1024) for item in items if item.get("vram_delta_bytes") is not None])
@@ -1187,6 +1464,8 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             mem_available = median([float(item["system_mem_available_min_bytes"]) / (1024 * 1024) for item in items if item.get("system_mem_available_min_bytes") is not None])
             swap_io = median([float(item["swap_io_delta_bytes"]) / (1024 * 1024) for item in items if item.get("swap_io_delta_bytes") is not None])
             cache = median([float(item["cache_hit_rate_estimate"]) * 100 for item in items if item.get("cache_hit_rate_estimate") is not None])
+            vram_delta_pct = delta_percent(vram, baseline_vram, False)
+            ram_delta_pct = delta_percent(ram, baseline_ram, False)
             states = sorted({item.get("gpu_verification", "unknown") for item in items})
             expected_workloads = {"coding", "json", "prose", "long_context"}
             workload_failures = []
@@ -1216,7 +1495,7 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
                     outcome += f": {detail}"
             else:
                 outcome = "completed"
-            lines.append(f"| {variant} | {outcome} | {vram if vram is not None else '—'} | {vram_delta if vram_delta is not None else '—'} | {ram if ram is not None else '—'} | {mem_available if mem_available is not None else '—'} | {swap_io if swap_io is not None else '—'} | {f'{cache:.1f}%' if cache is not None else '—'} | {'; '.join(states)} |")
+            lines.append(f"| {variant} | {outcome} | {vram if vram is not None else '—'} | {vram_delta_pct} | {vram_delta if vram_delta is not None else '—'} | {ram if ram is not None else '—'} | {ram_delta_pct} | {mem_available if mem_available is not None else '—'} | {swap_io if swap_io is not None else '—'} | {f'{cache:.1f}%' if cache is not None else '—'} | {'; '.join(states)} |")
         lines.append("")
 
     lines.extend(
@@ -1230,6 +1509,42 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             f"Raw results: `{results_path.relative_to(ROOT)}`. SVG chart: `{chart_path.relative_to(ROOT)}`.",
         ]
     )
+    gate_results = optimization_gate_summary(records, int(metadata.get("repeats") or 0))
+    lines.extend([
+        "",
+        "## Automatic-default gate",
+        "",
+        "A candidate qualifies only when at least one core workload improves by 5% or more in every paired repeat, no core workload's median regresses by over 3%, correctness is no worse than upstream, all repeated sessions finish with verified Vulkan/GPU activity, and each session records at most 64 MiB of swap I/O.",
+        "",
+        "| Model | Candidate | Repeatable ≥5% gain | Worst core Δ | Correctness | Sessions / GPU | Max swap MiB | Decision |",
+        "|---|---|---|---:|---|---|---:|---|",
+    ])
+    for result in gate_results:
+        gains = ", ".join(result["repeatable_gain_workloads"]) or "none"
+        worst = f"{result['worst_regression_pct']:+.1f}%" if result["worst_regression_pct"] is not None else "—"
+        correctness = "no drop" if result["correctness_ok"] else "degraded / incomplete"
+        session_summary = f"{metadata.get('repeats', 0)}/{metadata.get('repeats', 0)}; Vulkan verified" if result["completed_sessions"] and result["gpu_verified"] else "failed / unverified"
+        swap = f"{result['max_swap_mib']:.2f}" if result["max_swap_mib"] is not None else "—"
+        decision = "eligible" if result["eligible"] else "rejected: " + "; ".join(result["reasons"])
+        lines.append(f"| {result['model']} | {result['variant']} | {gains} | {worst} | {correctness} | {session_summary} | {swap} | {decision} |")
+    if not gate_results:
+        lines.append("| — | no optimization candidates recorded | — | — | — | — | — | — |")
+    if metadata.get("source_runs"):
+        lines.extend(["", "## Reproduction", "", "Run each listed matrix with the same two binaries and model store, then merge the saved JSONL inputs. The cold column is the first workload after each fresh model process starts; warm measurements are later requests in that process.", ""])
+        for run in metadata["source_runs"]:
+            models_arg = ",".join(run.get("models", []))
+            variants_arg = ",".join(run.get("variants", []))
+            lines.append(
+                f"- `{run.get('file')}`: `OLLAMA_BENCH_BUILD_ROOT='{metadata.get('build_root', '')}' "
+                f"OLLAMA_BENCH_MODEL_STORE='{metadata.get('model_store', '')}' OLLAMA_BENCH_MODELS='{models_arg}' "
+                f"OLLAMA_BENCH_VARIANTS='{variants_arg}' OLLAMA_BENCH_REPEATS='{run.get('repeats', '')}' "
+                f"OLLAMA_BENCH_CONTEXT='{run.get('context_length', '')}' make -s bench-run-hardware`"
+            )
+        merge_files = " ".join(metadata.get("merged_result_files", []))
+        lines.extend([
+            "",
+            f"Regenerate this combined JSONL, Markdown report, and SVG chart with `make -s bench-merge-report OLLAMA_BENCH_RESULT_FILES='{merge_files}' OLLAMA_BENCH_MERGED_RESULTS='benchmarks/results/{results_path.name}'`.",
+        ])
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     generate_chart(grouped, chart_path)
 
@@ -1420,10 +1735,24 @@ def report_latest() -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] not in {"pull", "run", "diagnose", "validate", "report"}:
-        print(f"usage: {sys.argv[0]} {{pull|run|diagnose|validate|report}}", file=sys.stderr)
+    if not sys.argv[1:]:
+        print(f"usage: {sys.argv[0]} {{pull|run|diagnose|validate|report|merge-report}}", file=sys.stderr)
         return 2
     try:
+        if sys.argv[1] == "merge-report":
+            if len(sys.argv) < 4:
+                print(f"usage: {sys.argv[0]} merge-report INPUT.jsonl [INPUT.jsonl ...] OUTPUT.jsonl", file=sys.stderr)
+                return 2
+            output_path = Path(sys.argv[-1])
+            inputs = [Path(path) for path in sys.argv[2:-1]]
+            merged, report, chart = merge_benchmark_results(inputs, output_path)
+            print(f"Results: {merged}")
+            print(f"Report:  {report}")
+            print(f"Chart:   {chart}")
+            return 0
+        if len(sys.argv) != 2 or sys.argv[1] not in {"pull", "run", "diagnose", "validate", "report"}:
+            print(f"usage: {sys.argv[0]} {{pull|run|diagnose|validate|report|merge-report}}", file=sys.stderr)
+            return 2
         if sys.argv[1] == "pull":
             return pull_models()
         if sys.argv[1] == "run":

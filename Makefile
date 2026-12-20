@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-correctness bench-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -7,6 +7,8 @@ OLLAMA_BENCH_MODELS ?= qwen3:1.7b,qwen3:30b,qwen3.5:4b-mtp-q4_K_M,qwen3.5:9b-q4_
 OLLAMA_BENCH_VARIANTS ?= upstream-default,fork-automatic
 OLLAMA_BENCH_REPEATS ?= 3
 OLLAMA_BENCH_CONTEXT ?= 8192
+OLLAMA_BENCH_RESULT_FILES ?=
+OLLAMA_BENCH_MERGED_RESULTS ?= benchmarks/results/rx6600xt-20261220-final.jsonl
 OLLAMA_REMOVE_MODELS ?= qwen3:4b,nanbeige/Nanbeige4.3-3B:q4_k_m
 
 bench-plan-baseline:
@@ -67,11 +69,17 @@ bench-schedule-remaining-models:
 bench-verify-remaining-models-schedule:
 	sh scripts/schedule_remaining_models.sh verify
 
+bench-diagnose-remaining-models-schedule:
+	sh scripts/schedule_remaining_models.sh diagnose
+
 bench-diagnose-correctness:
 	python3 scripts/benchmark_matrix.py diagnose
 
 bench-report:
 	python3 scripts/benchmark_matrix.py report
+
+bench-merge-report:
+	python3 scripts/benchmark_matrix.py merge-report $(OLLAMA_BENCH_RESULT_FILES) '$(OLLAMA_BENCH_MERGED_RESULTS)'
 
 bench-final-report:
 	python3 scripts/benchmark_final_report.py

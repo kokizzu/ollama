@@ -37,7 +37,7 @@ make -s bench-open-final-report
 make -s bench-run-remaining-models
 ```
 
-The requested Qwen tags are stored in the existing model store, defaulting to
+The selected model tags are stored in the existing model store, defaulting to
 `/mnt/team512/.ollama/models`. `bench-prepare-models` downloads only missing
 tags into that store. Set `OLLAMA_BENCH_MODEL_STORE` to use another store or
 `OLLAMA_BENCH_MODELS` to select a comma-separated list of tags. The default
@@ -57,6 +57,24 @@ Results are saved as JSON Lines under `benchmarks/results/`; the report and SVG
 chart are generated from that same result file. `bench-report` regenerates the
 latest report and chart without rerunning inference.
 
+Focused optimization sweeps should include `upstream-default` and
+`fork-automatic` alongside the tested settings. Their results provide paired
+controls under the same model, context, prompt order, and three-repeat run.
+Combine disjoint per-model sweep files with:
+
+```sh
+make -s bench-merge-report \
+  OLLAMA_BENCH_RESULT_FILES='benchmarks/results/sweep-a.jsonl benchmarks/results/sweep-b.jsonl' \
+  OLLAMA_BENCH_MERGED_RESULTS=benchmarks/results/rx6600xt-final.jsonl
+```
+
+The merge target checks baseline commit, fork commit, llama.cpp version,
+repeat count, context, and model overlap. It rejects overlapping model runs so
+optimization rows cannot be compared with an unpaired upstream control. The
+generated report includes cold and warm generation, throughput and latency
+deltas, VRAM/RAM changes, correctness coverage, cache estimates, GPU checks, and
+the repeatability gate used to select automatic defaults.
+
 `bench-final-report` regenerates the RX 6600 XT decision report and one
 per-model workload heatmap from the selected recorded JSONL files. It uses only
 qwen3:1.7b rows from the initial full matrix; the corrected qwen3:30b and
@@ -64,17 +82,20 @@ qwen3.5 runs supersede that matrix's other model rows. The target verifies the
 model manifests before generating the report.
 `bench-open-final-report` opens that report in VSCodium.
 
-`bench-run-remaining-models` compares the already-installed qwen3:4b,
-qwen3:14b, and Nanbeige 3B tags using upstream and fork defaults, three
-alternating repeats, and an 8K context. It includes coding, JSON, prose,
-long-context retrieval, and a benign policy-discussion refusal probe. The
-report records the model-advertised context window when available. The refusal
-probe only measures response vs refusal for that prompt; it is not a general
-claim that a model is uncensored.
+`bench-run-remaining-models` compares the selected local model tags using
+upstream and fork defaults, three alternating repeats, and an 8K context. The
+current set covers Qwen3 1.7B and 30B, Qwen3.5 4B MTP and 9B, MiMo 9B, and
+Gemma4 E4B. It includes coding, JSON, prose, long-context retrieval, and a
+benign policy-discussion refusal probe. The report records the
+model-advertised context window when available. The refusal probe only measures
+response vs refusal for that prompt; it is not a general claim that a model is
+uncensored.
 
 Use `bench-plan-remaining-models-schedule` to preview the one-time overnight
 run, `bench-schedule-remaining-models` to queue it, and
 `bench-verify-remaining-models-schedule` to check the local user timer.
+Use `bench-diagnose-remaining-models-schedule` to inspect a scheduled unit's
+service result and user journal after it runs.
 
 The harness reads each model's thinking capabilities from `/api/show`. It uses
 `think=false` when supported and otherwise preserves the model's advertised

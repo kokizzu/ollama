@@ -66,9 +66,22 @@ verify() {
 	esac
 }
 
+diagnose() {
+	printf 'Service state for %s.service:\n' "$UNIT"
+	/usr/bin/systemctl --user show "${UNIT}.service" \
+		--property=Id --property=LoadState --property=ActiveState --property=Result \
+		--property=ExecMainCode --property=ExecMainStatus \
+		--property=ExecMainStartTimestamp --property=ExecMainExitTimestamp --no-pager
+	printf '\nUser journal for the scheduled window:\n'
+	/usr/bin/journalctl --user --unit="${UNIT}.service" \
+		--since='2026-12-20 02:55:00' --until='2026-12-20 10:00:00' \
+		--no-pager --output=short-iso --lines=100
+}
+
 case "${1:-}" in
 	plan) plan ;;
 	apply) apply ;;
 	verify) verify ;;
-	*) printf 'usage: %s {plan|apply|verify}\n' "$0" >&2; exit 2 ;;
+	diagnose) diagnose ;;
+	*) printf 'usage: %s {plan|apply|verify|diagnose}\n' "$0" >&2; exit 2 ;;
 esac
