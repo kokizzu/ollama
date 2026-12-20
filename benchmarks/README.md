@@ -129,7 +129,49 @@ already requests Flash Attention `auto` on supported backends. The benchmark
 matrix measures these existing behaviors against the isolated overrides before
 any additional default is selected.
 
-The recorded RX 6600 XT results are summarized in
-`benchmarks/results/rx6600xt-final-20261218.md`. No new optimization passed the
-speed, regression, correctness, and stability gates, so the tested defaults are
-left unchanged.
+## Recorded RX 6600 XT results (2026-12-20)
+
+The six-model comparison used the upstream `ollama/ollama` baseline at
+`8a71c43b48a2f3adc89651b62d0ee95060f08cea`, pinned llama.cpp `b13494`, Vulkan
+through RADV, three alternating repeats, and an 8K context. It covers Qwen3
+1.7B/30B, Qwen3.5 4B MTP/9B, MiMo 9B, and Gemma4 E4B. Per-model results,
+correctness checks, memory, context, rejected variants, and reproduction
+commands are in `benchmarks/results/rx6600xt-20261220-final.md`; its raw merged
+JSONL and SVG chart are beside it. The source JSONL sweeps retain the exact
+fork commit for each run.
+
+The benchmark-qualified profiles now default on when the model and detected
+hardware match. The 4.2B Qwen3.5 MTP profile uses q8_0 K/V plus draft depth 2.
+The 8–10.5B Qwen3.5-family profile, including MiMo 9B's `qwen35` architecture,
+uses q8_0 K/V plus a 512 MiB llama.cpp fit target. Both require one Vulkan GPU
+with 7–16 GiB total VRAM, at least 5.75 GiB free, and context at or below 8K;
+explicit user settings take precedence. `OLLAMA_AUTO_OPTIMIZATIONS=0` opts out.
+
+| Model | Automatic profile | Generation change vs upstream (coding / JSON / long context / prose) | Peak VRAM | Core checks |
+|---|---|---:|---:|---|
+| `qwen3.5:4b-mtp-q4_K_M` | q8_0 KV + MTP depth 2 | +19.1% / +5.6% / +18.8% / +29.9% | 6,591 MiB | 3/3 each |
+| `qwen3.5:9b-q4_K_M` | q8_0 KV + fit target 512 | +186.0% / +196.8% / +213.8% / +205.5% | 8,011 MiB | 3/3 each |
+| `mimo-v2.6:9b-q4_K_M` | q8_0 KV + fit target 512 | +100.8% / +93.7% / +88.0% / +82.8% | 7,597 MiB | 3/3 each |
+
+The automatic-profile validations are recorded separately in
+`benchmarks/results/rx6600xt-20261220T164840+0800.md` and
+`benchmarks/results/rx6600xt-20261220T171214+0800.md`, with matching JSONL
+inputs and SVG charts. All 18 validation sessions completed with Vulkan
+offload, positive GPU activity, and passing core workload checks. The matrix
+uses focused output checks, not a broad model-quality evaluation; the neutral
+refusal probe does not establish general uncensored behavior.
+
+The other tested variants did not qualify: smaller Qwen3 and Gemma4 showed no
+repeatable core-workload gain; Qwen3 30B CPU-MoE/fit variants were slower and
+produced substantial swap I/O; Flash Attention off caused CPU fallback in
+some runs. The pinned llama.cpp supports `--cpu-moe` and `--n-cpu-moe`, but not
+`--moe-cache-mib` or `--moe-cache-cpu-share`. ROCm was unavailable on this host.
+
+Regenerate the combined six-model report and SVG from the three source sweeps
+with:
+
+```sh
+make -s bench-merge-report \
+  OLLAMA_BENCH_RESULT_FILES='benchmarks/results/rx6600xt-20261220T121511+0800.jsonl benchmarks/results/rx6600xt-20261220T131150+0800.jsonl benchmarks/results/rx6600xt-20261220T154358+0800.jsonl' \
+  OLLAMA_BENCH_MERGED_RESULTS='benchmarks/results/rx6600xt-20261220-final.jsonl'
+```
