@@ -6,16 +6,17 @@ localhost port and never stop or replace the installed Ollama service.
 
 The current synchronized comparison uses the unmodified official
 `ollama/ollama` main snapshot `8a71c43b48a2f3adc89651b62d0ee95060f08cea` and
-fork commit `f207b465fc2a84f16459d6ff78382b70b391171d`. Both builds use
-llama.cpp `b13494`. The harness reads the baseline commit from the verified
-`source.commit` marker so reports identify the binary that was actually built.
+the current published fork `main` HEAD. Each report records the exact fork
+commit. Both builds use llama.cpp `b13494`. The harness reads the baseline
+commit from the verified `source.commit` marker so reports identify the binary
+that was actually built.
 Set `OLLAMA_BENCH_BUILD_ROOT` to keep CMake outputs off the checkout filesystem;
 the value must be supplied to both build and run commands.
 
 For example, with build outputs and models on `/mnt/team512`:
 
 ```sh
-export OLLAMA_BENCH_BUILD_ROOT=/mnt/team512/ollama-bench
+export OLLAMA_BENCH_BUILD_ROOT=/mnt/team512/.ollama/bench-builds
 make -s bench-build-baseline
 make -s bench-build-fork-vulkan
 make -s bench-validate-matrix
