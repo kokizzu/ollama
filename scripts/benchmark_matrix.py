@@ -689,23 +689,38 @@ def run_request(
     pieces: list[str] = []
     thinking_pieces: list[str] = []
     final: dict[str, Any] = {}
-    with urllib.request.urlopen(request, timeout=7200) as response:
-        for raw_line in response:
-            if not raw_line.strip():
-                continue
-            item = json.loads(raw_line)
-            piece = str(item.get("response", ""))
-            thinking_piece = str(item.get("thinking", ""))
-            if (piece or thinking_piece) and first_token is None:
-                first_token = time.monotonic() - started
-            pieces.append(piece)
-            thinking_pieces.append(thinking_piece)
-            if item.get("done"):
-                final = item
+    stream_items = 0
+    last_item: dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen(request, timeout=7200) as response:
+            for raw_line in response:
+                if not raw_line.strip():
+                    continue
+                item = json.loads(raw_line)
+                stream_items += 1
+                last_item = item
+                piece = str(item.get("response", ""))
+                thinking_piece = str(item.get("thinking", ""))
+                if (piece or thinking_piece) and first_token is None:
+                    first_token = time.monotonic() - started
+                pieces.append(piece)
+                thinking_pieces.append(thinking_piece)
+                if item.get("done"):
+                    final = item
+    except urllib.error.HTTPError as error:
+        error_body = error.read(4096).decode("utf-8", errors="replace").strip()
+        if error_body:
+            raise RuntimeError(f"Ollama generate returned HTTP {error.code}: {error_body}") from error
+        raise
     answer = "".join(pieces)
     wall_seconds = time.monotonic() - started
     if not final:
-        raise RuntimeError("generate stream ended without final timing metadata")
+        last_done = last_item.get("done", "no stream item")
+        last_fields = ",".join(sorted(last_item)) or "none"
+        raise RuntimeError(
+            "generate stream ended without final timing metadata "
+            f"(items={stream_items}, last_done={last_done}, last_fields={last_fields})"
+        )
     ok, check = correctness(spec, answer) if answer.strip() else (False, "empty-response")
     prompt_count = int(final.get("prompt_eval_count", 0) or 0)
     prompt_duration = int(final.get("prompt_eval_duration", 0) or 0)
@@ -823,6 +838,7 @@ def benchmark_variant(
         "offloaded_layers": offloaded,
         "total_layers": total_layers,
         "vulkan_log_seen": bool(re.search(r"Vulkan\d|RADV|libggml-vulkan", logs, re.IGNORECASE)),
+        "runner_log_excerpt": diagnostic_log_excerpt(logs)[:5000],
         "failure": workload_failure,
         "workload_failure": workload_failure,
         "cache_probe_failure": cache_probe_failure,
@@ -903,8 +919,10 @@ def run_benchmarks() -> int:
                     binary = BASELINE_BIN if variant["source"] == "baseline" else FORK_BIN
                     trial_id = f"{model}-r{repeat + 1}-{variant['name']}"
                     print(f"[{repeat + 1}/{REPEATS}] {trial_id}", flush=True)
+                    server: OllamaProcess | None = None
                     try:
-                        with OllamaProcess(binary, variant["env"]) as server:
+                        server = OllamaProcess(binary, variant["env"])
+                        with server:
                             record = benchmark_variant(server, model, variant, repeat, trial_id, model_prompts, results)
                         results.write(json.dumps(record, sort_keys=True) + "\n")
                         results.flush()
@@ -918,6 +936,7 @@ def run_benchmarks() -> int:
                             "environment": variant["env"],
                             "model": model,
                             "failure": f"{type(error).__name__}: {str(error)[:500]}",
+                            "runner_log_excerpt": diagnostic_log_excerpt(server.final_log_text) if server else "",
                             "gpu_verification": "process failed before inference",
                         }
                         print(f"FAILED {trial_id}: {record['failure']}", flush=True)

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import benchmark_matrix
@@ -23,6 +24,35 @@ class RequestJSONTests(unittest.TestCase):
         with patch("benchmark_matrix.urllib.request.urlopen", side_effect=error):
             with self.assertRaisesRegex(RuntimeError, "registry returned an upstream failure"):
                 benchmark_matrix.request_json("http://127.0.0.1:11434/api/pull", {"name": "model"})
+
+
+class RunRequestFailureTests(unittest.TestCase):
+    server = SimpleNamespace(base_url="http://127.0.0.1:11434")
+    spec = {"name": "prose", "prompt": "Say hello.", "num_predict": 8}
+    variant = {"options": {}, "think": False}
+
+    def test_generate_http_error_includes_response_body(self):
+        error = urllib.error.HTTPError(
+            "http://127.0.0.1:11434/api/generate",
+            500,
+            "Internal Server Error",
+            None,
+            io.BytesIO(b'{"error":"runner rejected model architecture"}'),
+        )
+
+        with patch("benchmark_matrix.urllib.request.urlopen", side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, "runner rejected model architecture"):
+                benchmark_matrix.run_request(self.server, "example", self.spec, self.variant)
+
+    def test_missing_final_metadata_describes_last_stream_item(self):
+        stream = io.BytesIO(b'{"response":"partial","done":false}\n')
+
+        with patch("benchmark_matrix.urllib.request.urlopen", return_value=stream):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"items=1, last_done=False, last_fields=done,response",
+            ):
+                benchmark_matrix.run_request(self.server, "example", self.spec, self.variant)
 
 
 class ReportCoverageTests(unittest.TestCase):
