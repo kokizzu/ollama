@@ -2863,6 +2863,172 @@ func TestExternalDraftType(t *testing.T) {
 	})
 }
 
+func TestShouldUseQwen35MTPAutomaticDefaults(t *testing.T) {
+	baseOpts := api.Options{Runner: api.Runner{NumCtx: 8192, DraftNumPredict: 1}}
+	baseGPU := []ml.DeviceInfo{{
+		DeviceID:    ml.DeviceID{Library: "Vulkan"},
+		TotalMemory: 8_573_157_376,
+		FreeMemory:  6 << 30,
+	}}
+
+	tests := []struct {
+		name        string
+		enabled     bool
+		arch        string
+		parameters  uint64
+		externalMTP bool
+		kvCacheType string
+		opts        api.Options
+		gpus        []ml.DeviceInfo
+		want        bool
+	}{
+		{
+			name:        "tested Qwen35 MTP model on supported Vulkan memory",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			kvCacheType: "",
+			opts:        baseOpts,
+			gpus:        baseGPU,
+			want:        true,
+		},
+		{
+			name:        "automatic optimizations disabled",
+			enabled:     false,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        baseGPU,
+		},
+		{
+			name:        "unrecognized architecture",
+			enabled:     true,
+			arch:        "qwen3",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        baseGPU,
+		},
+		{
+			name:        "untested model size",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  9_000_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        baseGPU,
+		},
+		{
+			name:        "missing parameter count",
+			enabled:     true,
+			arch:        "qwen35",
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        baseGPU,
+		},
+		{
+			name:       "no external MTP draft",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 4_200_000_000,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+		},
+		{
+			name:        "user selected KV cache",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			kvCacheType: "f16",
+			opts:        baseOpts,
+			gpus:        baseGPU,
+		},
+		{
+			name:        "user selected draft depth",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        api.Options{Runner: api.Runner{NumCtx: 8192, DraftNumPredict: 1, DraftNumPredictRequestSet: true}},
+			gpus:        baseGPU,
+		},
+		{
+			name:        "changed default draft depth",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        api.Options{Runner: api.Runner{NumCtx: 8192, DraftNumPredict: 4}},
+			gpus:        baseGPU,
+		},
+		{
+			name:        "context outside tested range",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        api.Options{Runner: api.Runner{NumCtx: 8193, DraftNumPredict: 1}},
+			gpus:        baseGPU,
+		},
+		{
+			name:        "non-Vulkan backend",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, TotalMemory: 8 << 30, FreeMemory: 8 << 30}},
+		},
+		{
+			name:        "insufficient total VRAM",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "Vulkan"}, TotalMemory: 6 << 30, FreeMemory: 6 << 30}},
+		},
+		{
+			name:        "insufficient available VRAM",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "Vulkan"}, TotalMemory: 8 << 30, FreeMemory: 11 << 29}},
+		},
+		{
+			name:        "multiple Vulkan devices",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  4_200_000_000,
+			externalMTP: true,
+			opts:        baseOpts,
+			gpus:        append(slices.Clone(baseGPU), baseGPU[0]),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := shouldUseQwen35MTPAutomaticDefaults(
+				tt.enabled,
+				tt.arch,
+				tt.parameters,
+				tt.externalMTP,
+				tt.kvCacheType,
+				tt.opts,
+				tt.gpus,
+			)
+			if got != tt.want {
+				t.Fatalf("shouldUseQwen35MTPAutomaticDefaults() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestHasLegacyQwenMTPDraft(t *testing.T) {
 	tests := []struct {
 		name    string

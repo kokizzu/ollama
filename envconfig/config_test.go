@@ -12,6 +12,21 @@ import (
 	"github.com/ollama/ollama/logutil"
 )
 
+func TestAutoOptimizationsDefaultAndOptOut(t *testing.T) {
+	t.Setenv("OLLAMA_AUTO_OPTIMIZATIONS", "")
+	if !AutoOptimizations(true) {
+		t.Fatal("automatic optimizations should be enabled by default")
+	}
+	t.Setenv("OLLAMA_AUTO_OPTIMIZATIONS", "0")
+	if AutoOptimizations(true) {
+		t.Fatal("automatic optimizations should be disabled by an explicit zero")
+	}
+	t.Setenv("OLLAMA_AUTO_OPTIMIZATIONS", "1")
+	if !AutoOptimizations(false) {
+		t.Fatal("automatic optimizations should accept an explicit one")
+	}
+}
+
 func TestHost(t *testing.T) {
 	cases := map[string]struct {
 		value  string

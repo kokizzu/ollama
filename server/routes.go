@@ -139,6 +139,7 @@ func (s *Server) modelOptions(model *Model, requestOpts map[string]any) (api.Opt
 
 func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts map[string]any, applyEmbeddingBatchDefault bool) (api.Options, error) {
 	opts := api.DefaultOptions()
+	draftNumPredictRequestSet := hasOption(requestOpts, "draft_num_predict")
 	if opts.NumCtx == 0 {
 		opts.NumCtx = s.defaultNumCtx
 	}
@@ -146,7 +147,7 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 	// api.Options stores defaulted values, so lower layers cannot distinguish
 	// an unset draft_num_predict from the default. Track explicit request and
 	// model values while we still have the raw option maps.
-	draftNumPredictSet := hasOption(requestOpts, "draft_num_predict")
+	draftNumPredictSet := draftNumPredictRequestSet
 	if model != nil {
 		draftNumPredictSet = draftNumPredictSet || hasOption(model.Options, "draft_num_predict")
 		if err := opts.FromMap(model.GenerationDefaults); err != nil {
@@ -161,6 +162,7 @@ func (s *Server) modelOptionsWithEmbeddingBatchDefault(model *Model, requestOpts
 	if err := opts.FromMap(requestOpts); err != nil {
 		return api.Options{}, err
 	}
+	opts.DraftNumPredictRequestSet = draftNumPredictRequestSet
 
 	if applyEmbeddingBatchDefault {
 		opts.NumBatch = llm.DefaultEmbeddingNumBatch

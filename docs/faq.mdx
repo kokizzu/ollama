@@ -415,6 +415,19 @@ How much the cache quantization impacts the model's response quality will depend
 
 You may need to experiment with different quantization types to find the best balance between memory usage and quality.
 
+## Can Ollama select performance optimizations automatically?
+
+Yes. `OLLAMA_AUTO_OPTIMIZATIONS` defaults to `1`. Ollama applies only profiles
+that passed repeatable benchmark, correctness, GPU, and memory checks. The
+current Qwen3.5 4.2B profile uses a q8_0 K/V cache with MTP draft depth 2 on a
+single Vulkan GPU reporting 7–16 GiB total VRAM, at least 5.75 GiB available,
+and a context of at most 8K. Other architectures, model sizes, backends, and
+memory configurations keep their existing defaults.
+
+Set `OLLAMA_AUTO_OPTIMIZATIONS=0` to disable these automatic profiles. Setting
+`OLLAMA_KV_CACHE_TYPE` explicitly or supplying `draft_num_predict` in an API
+request also takes precedence over this profile.
+
 ## Where can I find my Ollama Public Key?
 
 Your **Ollama Public Key** is the public part of the key pair that lets your local Ollama instance talk to [ollama.com](https://ollama.com).

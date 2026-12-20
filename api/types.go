@@ -739,6 +739,9 @@ type Runner struct {
 	UseMMap         *bool `json:"use_mmap,omitempty"`
 	NumThread       int   `json:"num_thread,omitempty"`
 	DraftNumPredict int   `json:"draft_num_predict,omitempty"`
+	// DraftNumPredictRequestSet records whether the API request explicitly
+	// supplied draft_num_predict. It is internal and never serialized.
+	DraftNumPredictRequestSet bool `json:"-"`
 }
 
 // SystemOneRequest is the request passed to [Client.SystemOne]. It asks a

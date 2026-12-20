@@ -241,10 +241,11 @@ func TestModelOptionsEmbeddingNumBatchDefault(t *testing.T) {
 
 func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 	tests := []struct {
-		name        string
-		model       *Model
-		requestOpts map[string]any
-		want        int
+		name           string
+		model          *Model
+		requestOpts    map[string]any
+		want           int
+		wantRequestSet bool
 	}{
 		{
 			name:  "separate draft model keeps default enabled",
@@ -257,10 +258,11 @@ func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 			want:  0,
 		},
 		{
-			name:        "request can disable separate draft model",
-			model:       &Model{DraftPath: "draft.gguf"},
-			requestOpts: map[string]any{"draft_num_predict": float64(0)},
-			want:        0,
+			name:           "request can disable separate draft model",
+			model:          &Model{DraftPath: "draft.gguf"},
+			requestOpts:    map[string]any{"draft_num_predict": float64(0)},
+			want:           0,
+			wantRequestSet: true,
 		},
 		{
 			name:  "model parameter enables embedded draft",
@@ -268,10 +270,11 @@ func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 			want:  4,
 		},
 		{
-			name:        "request parameter enables embedded draft",
-			model:       &Model{},
-			requestOpts: map[string]any{"draft_num_predict": float64(8)},
-			want:        8,
+			name:           "request parameter enables embedded draft",
+			model:          &Model{},
+			requestOpts:    map[string]any{"draft_num_predict": float64(8)},
+			want:           8,
+			wantRequestSet: true,
 		},
 	}
 
@@ -283,6 +286,9 @@ func TestModelOptionsDraftNumPredictDefault(t *testing.T) {
 			}
 			if opts.DraftNumPredict != tt.want {
 				t.Fatalf("DraftNumPredict = %d, want %d", opts.DraftNumPredict, tt.want)
+			}
+			if opts.DraftNumPredictRequestSet != tt.wantRequestSet {
+				t.Fatalf("DraftNumPredictRequestSet = %v, want %v", opts.DraftNumPredictRequestSet, tt.wantRequestSet)
 			}
 		})
 	}

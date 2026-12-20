@@ -975,6 +975,35 @@ const (
 	draftTypeEagle3 = "draft-eagle3"
 )
 
+func shouldUseQwen35MTPAutomaticDefaults(
+	enabled bool,
+	arch string,
+	parameterCount uint64,
+	hasExternalMTP bool,
+	kvCacheType string,
+	opts api.Options,
+	gpus []ml.DeviceInfo,
+) bool {
+	const (
+		minParameters = 1
+		maxParameters = 5_000_000_000
+		minTotalVRAM  = 7 << 30
+		maxTotalVRAM  = 16 << 30
+		minFreeVRAM   = 23 << 28
+	)
+	if !enabled || arch != "qwen35" || parameterCount < minParameters || parameterCount > maxParameters {
+		return false
+	}
+	if !hasExternalMTP || kvCacheType != "" || opts.DraftNumPredictRequestSet || opts.DraftNumPredict != 1 {
+		return false
+	}
+	if opts.NumCtx <= 0 || opts.NumCtx > 8192 || len(gpus) != 1 {
+		return false
+	}
+	gpu := gpus[0]
+	return gpu.Library == "Vulkan" && gpu.TotalMemory >= minTotalVRAM && gpu.TotalMemory <= maxTotalVRAM && gpu.FreeMemory >= minFreeVRAM
+}
+
 func appendDraftArgs(params []string, draftType, draftModelPath string, opts api.Options) []string {
 	if draftType == "" && draftModelPath == "" {
 		return params
@@ -1088,6 +1117,19 @@ func NewLlamaServerRunner(
 		if err != nil {
 			return nil, err
 		}
+	}
+	if shouldUseQwen35MTPAutomaticDefaults(
+		envconfig.AutoOptimizations(true),
+		arch,
+		f.KV().ParameterCount(),
+		config.DraftModelPath != "" && draftType == draftTypeMTP,
+		kvCacheType,
+		opts,
+		gpus,
+	) {
+		kvCacheType = "q8_0"
+		opts.DraftNumPredict = 2
+		slog.Info("enabled benchmark-qualified Qwen3.5 MTP defaults", "kv_cache_type", kvCacheType, "draft_num_predict", opts.DraftNumPredict)
 	}
 	splitModel, err := materializeSplitModels(f.Files(), projectors, config)
 	if err != nil {
