@@ -2621,6 +2621,15 @@ func TestMMProjFitTargetExtraEnvs(t *testing.T) {
 			t.Fatalf("user env should not be overridden, got extra env %q", got[llamaArgFitTargetEnv])
 		}
 	})
+
+	t.Run("keeps automatic benchmark fit target exact", func(t *testing.T) {
+		_ = os.Unsetenv(llamaArgFitTargetEnv)
+		launch := newLaunch(map[string]string{llamaArgFitTargetEnv: "512"})
+		launch.automaticFitTarget = true
+
+		got := launch.extraEnvsForStart()
+		assertFitTarget(t, got, 512)
+	})
 }
 
 func TestMMProjMemoryRequirement(t *testing.T) {
@@ -3024,6 +3033,155 @@ func TestShouldUseQwen35MTPAutomaticDefaults(t *testing.T) {
 			)
 			if got != tt.want {
 				t.Fatalf("shouldUseQwen35MTPAutomaticDefaults() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestShouldUseQwen35NineBAutomaticDefaults(t *testing.T) {
+	baseOpts := api.Options{Runner: api.Runner{NumCtx: 8192}}
+	baseGPU := []ml.DeviceInfo{{
+		DeviceID:    ml.DeviceID{Library: "Vulkan"},
+		TotalMemory: 8_573_157_376,
+		FreeMemory:  6 << 30,
+	}}
+
+	tests := []struct {
+		name         string
+		enabled      bool
+		arch         string
+		parameters   uint64
+		hasDraft     bool
+		kvCacheType  string
+		fitTargetSet bool
+		opts         api.Options
+		gpus         []ml.DeviceInfo
+		want         bool
+	}{
+		{
+			name:       "tested Qwen35 9B model on supported Vulkan memory",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+			want:       true,
+		},
+		{
+			name:       "automatic optimizations disabled",
+			enabled:    false,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+		},
+		{
+			name:       "unrecognized architecture",
+			enabled:    true,
+			arch:       "qwen35moe",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+		},
+		{
+			name:       "model below tested size",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 7_999_999_999,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+		},
+		{
+			name:       "model above tested size",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 10_500_000_001,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+		},
+		{
+			name:       "model has a draft model",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			hasDraft:   true,
+			opts:       baseOpts,
+			gpus:       baseGPU,
+		},
+		{
+			name:        "user selected KV cache",
+			enabled:     true,
+			arch:        "qwen35",
+			parameters:  9_000_000_000,
+			kvCacheType: "f16",
+			opts:        baseOpts,
+			gpus:        baseGPU,
+		},
+		{
+			name:         "user selected fit target",
+			enabled:      true,
+			arch:         "qwen35",
+			parameters:   9_000_000_000,
+			fitTargetSet: true,
+			opts:         baseOpts,
+			gpus:         baseGPU,
+		},
+		{
+			name:       "context outside tested range",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       api.Options{Runner: api.Runner{NumCtx: 8193}},
+			gpus:       baseGPU,
+		},
+		{
+			name:       "non-Vulkan backend",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, TotalMemory: 8 << 30, FreeMemory: 6 << 30}},
+		},
+		{
+			name:       "insufficient total VRAM",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "Vulkan"}, TotalMemory: 6 << 30, FreeMemory: 6 << 30}},
+		},
+		{
+			name:       "insufficient available VRAM",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "Vulkan"}, TotalMemory: 8 << 30, FreeMemory: (23 << 28) - 1}},
+		},
+		{
+			name:       "multiple Vulkan devices",
+			enabled:    true,
+			arch:       "qwen35",
+			parameters: 9_000_000_000,
+			opts:       baseOpts,
+			gpus:       append(slices.Clone(baseGPU), baseGPU[0]),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := shouldUseQwen35NineBAutomaticDefaults(
+				tt.enabled,
+				tt.arch,
+				tt.parameters,
+				tt.hasDraft,
+				tt.kvCacheType,
+				tt.fitTargetSet,
+				tt.opts,
+				tt.gpus,
+			)
+			if got != tt.want {
+				t.Fatalf("shouldUseQwen35NineBAutomaticDefaults() = %v, want %v", got, tt.want)
 			}
 		})
 	}

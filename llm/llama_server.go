@@ -216,6 +216,7 @@ type llamaServerLaunchConfig struct {
 	gpus                 []ml.DeviceInfo
 	gpuLibs              []string
 	extraEnvs            map[string]string
+	automaticFitTarget   bool
 	forceNoMMProjOffload bool
 }
 
@@ -876,6 +877,12 @@ func shouldDisableMMProjOffload(opts api.Options, gpus []ml.DeviceInfo, modelLay
 }
 
 func (launch llamaServerLaunchConfig) extraEnvsForStart() map[string]string {
+	if launch.automaticFitTarget {
+		// The automatic fit target matches the measured 9B profile exactly. Do
+		// not add projector padding: the benchmark used this literal target.
+		return launch.extraEnvs
+	}
+
 	pad, ok := launch.mmprojFitTargetMiB()
 	if !ok {
 		return launch.extraEnvs
@@ -998,6 +1005,33 @@ func shouldUseQwen35MTPAutomaticDefaults(
 		return false
 	}
 	if opts.NumCtx <= 0 || opts.NumCtx > 8192 || len(gpus) != 1 {
+		return false
+	}
+	gpu := gpus[0]
+	return gpu.Library == "Vulkan" && gpu.TotalMemory >= minTotalVRAM && gpu.TotalMemory <= maxTotalVRAM && gpu.FreeMemory >= minFreeVRAM
+}
+
+func shouldUseQwen35NineBAutomaticDefaults(
+	enabled bool,
+	arch string,
+	parameterCount uint64,
+	hasDraft bool,
+	kvCacheType string,
+	fitTargetSet bool,
+	opts api.Options,
+	gpus []ml.DeviceInfo,
+) bool {
+	const (
+		minParameters = 8_000_000_000
+		maxParameters = 10_500_000_000
+		minTotalVRAM  = 7 << 30
+		maxTotalVRAM  = 16 << 30
+		minFreeVRAM   = 23 << 28
+	)
+	if !enabled || arch != "qwen35" || parameterCount < minParameters || parameterCount > maxParameters || hasDraft {
+		return false
+	}
+	if kvCacheType != "" || fitTargetSet || opts.NumCtx <= 0 || opts.NumCtx > 8192 || len(gpus) != 1 {
 		return false
 	}
 	gpu := gpus[0]
@@ -1131,6 +1165,21 @@ func NewLlamaServerRunner(
 		opts.DraftNumPredict = 2
 		slog.Info("enabled benchmark-qualified Qwen3.5 MTP defaults", "kv_cache_type", kvCacheType, "draft_num_predict", opts.DraftNumPredict)
 	}
+	_, fitTargetSet := os.LookupEnv(llamaArgFitTargetEnv)
+	automaticFitTarget := shouldUseQwen35NineBAutomaticDefaults(
+		envconfig.AutoOptimizations(true),
+		arch,
+		f.KV().ParameterCount(),
+		config.EnableMTP || config.DraftModelPath != "" || hasMTPDraft(f),
+		kvCacheType,
+		fitTargetSet,
+		opts,
+		gpus,
+	)
+	if automaticFitTarget {
+		kvCacheType = "q8_0"
+		slog.Info("enabled benchmark-qualified Qwen3.5 9B Vulkan defaults", "kv_cache_type", kvCacheType, "fit_target_mib", 512)
+	}
 	splitModel, err := materializeSplitModels(f.Files(), projectors, config)
 	if err != nil {
 		return nil, err
@@ -1150,24 +1199,28 @@ func NewLlamaServerRunner(
 		serverEnvs[k] = v
 	}
 	serverEnvs["LLAMA_MEDIA_MARKER"] = mediaMarker
+	if automaticFitTarget {
+		serverEnvs[llamaArgFitTargetEnv] = "512"
+	}
 
 	launch := llamaServerLaunchConfig{
-		modelPath:    splitModel.modelPath,
-		modelArch:    arch,
-		draftType:    draftType,
-		projectors:   slices.Clone(splitModel.projectors),
-		mmprojMemory: mmprojMemory,
-		modelLayers:  f.KV().BlockCount() + 1,
-		adapters:     slices.Clone(adapters),
-		opts:         opts,
-		numParallel:  numParallel,
-		kvCacheType:  kvCacheType,
-		embedding:    isEmbedding,
-		decision:     decisionType != "",
-		config:       config,
-		gpus:         slices.Clone(gpus),
-		gpuLibs:      slices.Clone(gpuLibs),
-		extraEnvs:    cloneStringMap(serverEnvs),
+		modelPath:          splitModel.modelPath,
+		modelArch:          arch,
+		draftType:          draftType,
+		projectors:         slices.Clone(splitModel.projectors),
+		mmprojMemory:       mmprojMemory,
+		modelLayers:        f.KV().BlockCount() + 1,
+		adapters:           slices.Clone(adapters),
+		opts:               opts,
+		numParallel:        numParallel,
+		kvCacheType:        kvCacheType,
+		embedding:          isEmbedding,
+		decision:           decisionType != "",
+		config:             config,
+		gpus:               slices.Clone(gpus),
+		gpuLibs:            slices.Clone(gpuLibs),
+		extraEnvs:          cloneStringMap(serverEnvs),
+		automaticFitTarget: automaticFitTarget,
 	}
 
 	s := &llamaServerRunner{

@@ -419,14 +419,17 @@ You may need to experiment with different quantization types to find the best ba
 
 Yes. `OLLAMA_AUTO_OPTIMIZATIONS` defaults to `1`. Ollama applies only profiles
 that passed repeatable benchmark, correctness, GPU, and memory checks. The
-current Qwen3.5 4.2B profile uses a q8_0 K/V cache with MTP draft depth 2 on a
-single Vulkan GPU reporting 7–16 GiB total VRAM, at least 5.75 GiB available,
-and a context of at most 8K. Other architectures, model sizes, backends, and
-memory configurations keep their existing defaults.
+Qwen3.5 4.2B profile uses a q8_0 K/V cache with MTP draft depth 2. The
+Qwen3.5-family 8–10.5B profile uses a q8_0 K/V cache and a 512 MiB llama.cpp
+fit target. Both profiles require one Vulkan GPU reporting 7–16 GiB total
+VRAM, at least 5.75 GiB available, and a context of at most 8K. Other
+architectures, model sizes, backends, and memory configurations keep their
+existing defaults.
 
 Set `OLLAMA_AUTO_OPTIMIZATIONS=0` to disable these automatic profiles. Setting
-`OLLAMA_KV_CACHE_TYPE` explicitly or supplying `draft_num_predict` in an API
-request also takes precedence over this profile.
+`OLLAMA_KV_CACHE_TYPE` or `LLAMA_ARG_FIT_TARGET` explicitly, or supplying
+`draft_num_predict` in an API request, takes precedence over the applicable
+profile.
 
 ## Where can I find my Ollama Public Key?
 
