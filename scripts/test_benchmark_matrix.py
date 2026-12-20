@@ -1,6 +1,9 @@
 import io
+import json
+import tempfile
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest.mock import patch
 
 import benchmark_matrix
@@ -20,3 +23,71 @@ class RequestJSONTests(unittest.TestCase):
         with patch("benchmark_matrix.urllib.request.urlopen", side_effect=error):
             with self.assertRaisesRegex(RuntimeError, "registry returned an upstream failure"):
                 benchmark_matrix.request_json("http://127.0.0.1:11434/api/pull", {"name": "model"})
+
+
+class ReportCoverageTests(unittest.TestCase):
+    def test_report_lists_requested_model_without_measurements_and_its_failure(self):
+        records = [
+            {
+                "record_type": "metadata",
+                "models": ["qwen3.5:4b-mtp-q4_K_M", "mimo-v2.6:9b-q4_K_M"],
+                "variants": ["upstream-default", "fork-automatic"],
+                "repeats": 3,
+                "context_length": 8192,
+            },
+            {
+                "record_type": "model",
+                "model": "mimo-v2.6:9b-q4_K_M",
+                "architecture": "qwen35",
+                "mtp_source": "none",
+                "think_mode": False,
+                "advertised_context_length": 262144,
+                "generation_limits": {
+                    "coding": 1024,
+                    "json": 96,
+                    "long_context": 512,
+                    "prose": 128,
+                    "refusal_probe": 256,
+                },
+            },
+            {
+                "record_type": "session",
+                "model": "mimo-v2.6:9b-q4_K_M",
+                "variant": "upstream-default",
+                "workload_failure": "HTTPError: HTTP Error 500: Internal Server Error",
+                "failure": "HTTPError: HTTP Error 500: Internal Server Error",
+                "offloaded_layers": 28,
+                "total_layers": 33,
+                "gpu_verification": "Vulkan offload and GPU busy counter observed",
+            },
+            {
+                "record_type": "session",
+                "model": "mimo-v2.6:9b-q4_K_M",
+                "variant": "fork-automatic",
+                "workload_failure": "HTTPError: HTTP Error 500: Internal Server Error",
+                "failure": "HTTPError: HTTP Error 500: Internal Server Error",
+                "offloaded_layers": 28,
+                "total_layers": 33,
+                "gpu_verification": "Vulkan offload and GPU busy counter observed",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            results_path = root / "results.jsonl"
+            report_path = root / "report.md"
+            chart_path = root / "chart.svg"
+            results_path.write_text(
+                "".join(json.dumps(record) + "\n" for record in records),
+                encoding="utf-8",
+            )
+
+            with patch.object(benchmark_matrix, "ROOT", root):
+                benchmark_matrix.generate_report(results_path, report_path, chart_path)
+
+            report = report_path.read_text(encoding="utf-8")
+            self.assertIn("## mimo-v2.6:9b-q4_K_M", report)
+            self.assertIn("| fork-automatic | coding | — | — | — | — | — | 0/3 | 0/3 |", report)
+            self.assertIn("| fork-automatic | not measured |", report)
+            self.assertIn("workload failed (1): HTTPError: HTTP Error 500: Internal Server Error", report)
+            self.assertIn("## qwen3.5:4b-mtp-q4_K_M", report)
+            self.assertIn("no session data", report)

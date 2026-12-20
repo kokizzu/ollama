@@ -1063,15 +1063,26 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
     ]
     if unavailable:
         lines.extend(["Unavailable requested tags: " + ", ".join(f"`{m}`" for m in unavailable) + ".", ""])
-    models = sorted({key[0] for key in grouped})
+    models = sorted(
+        {key[0] for key in grouped}
+        | set(metadata.get("models", []))
+        | set(model_metadata)
+        | set(unavailable)
+    )
+    variants = sorted(metadata.get("variants", [])) or sorted({key[1] for key in grouped})
     for model in models:
         traits = model_metadata.get(model, {})
+        generation_limits = traits.get("generation_limits", {})
+        workloads = sorted(
+            set(generation_limits)
+            | {workload for candidate, _variant, workload in grouped if candidate == model}
+        )
         lines.extend([
             f"## {model}",
             "",
             f"Architecture: `{traits.get('architecture', 'unknown')}`; MTP source: `{traits.get('mtp_source', 'unrecorded')}`; thinking mode: `{traits.get('think_mode', 'unrecorded')}`.",
             f"Advertised context window: `{traits.get('advertised_context_length') or 'not reported'}` tokens; benchmark context: `{metadata.get('context_length', 'unknown')}` tokens.",
-            f"Generation caps: `{model_metadata.get(model, {}).get('generation_limits', {})}`.",
+            f"Generation caps: `{generation_limits}`.",
             "",
             "| Variant | Workload | Gen tok/s | Δ gen | Prefill tok/s | TTFT s | Total s | Measured | Correct |",
             "|---|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -1083,21 +1094,21 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             value = median([float(item["generation_tokens_per_second"]) for item in items if item.get("generation_tokens_per_second") is not None])
             if value is not None:
                 baseline_by_workload[workload] = value
-        for (candidate, variant, workload), items in sorted(grouped.items()):
-            if candidate != model:
-                continue
-            gen = median([float(item["generation_tokens_per_second"]) for item in items if item.get("generation_tokens_per_second") is not None])
-            prefill = median([float(item["prefill_tokens_per_second"]) for item in items if item.get("prefill_tokens_per_second") is not None])
-            ttft = median([float(item["first_token_seconds"]) for item in items if item.get("first_token_seconds") is not None])
-            total = median([float(item["total_duration_seconds"]) for item in items if item.get("total_duration_seconds") is not None])
-            ref = baseline_by_workload.get(workload)
-            delta = f"{(gen / ref - 1) * 100:+.1f}%" if gen is not None and ref else "—"
-            expected_repeats = int(metadata.get("repeats") or 0)
-            measured, correct = repeat_coverage(items, expected_repeats)
-            values = [gen, prefill, ttft, total]
-            formatted = [f"{value:.2f}" if value is not None else "—" for value in values]
-            lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {measured} | {correct} |")
-        refusal_variants = sorted({variant for candidate, variant, workload in grouped if candidate == model and workload == "refusal_probe"})
+        for variant in variants:
+            for workload in workloads:
+                items = grouped.get((model, variant, workload), [])
+                gen = median([float(item["generation_tokens_per_second"]) for item in items if item.get("generation_tokens_per_second") is not None])
+                prefill = median([float(item["prefill_tokens_per_second"]) for item in items if item.get("prefill_tokens_per_second") is not None])
+                ttft = median([float(item["first_token_seconds"]) for item in items if item.get("first_token_seconds") is not None])
+                total = median([float(item["total_duration_seconds"]) for item in items if item.get("total_duration_seconds") is not None])
+                ref = baseline_by_workload.get(workload)
+                delta = f"{(gen / ref - 1) * 100:+.1f}%" if gen is not None and ref else "—"
+                expected_repeats = int(metadata.get("repeats") or 0)
+                measured, correct = repeat_coverage(items, expected_repeats)
+                values = [gen, prefill, ttft, total]
+                formatted = [f"{value:.2f}" if value is not None else "—" for value in values]
+                lines.append(f"| {variant} | {workload} | {formatted[0]} | {delta} | {formatted[1]} | {formatted[2]} | {formatted[3]} | {measured} | {correct} |")
+        refusal_variants = variants if "refusal_probe" in workloads else []
         if refusal_variants:
             lines.extend([
                 "",
@@ -1107,14 +1118,18 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
                 "|---|---:|---|",
             ])
             for variant in refusal_variants:
-                items = grouped[(model, variant, "refusal_probe")]
+                items = grouped.get((model, variant, "refusal_probe"), [])
                 refused = sum(item.get("correctness_check") == "refusal" for item in items)
                 example = next((str(item.get("answer_excerpt", "")) for item in items if item.get("answer_excerpt")), "")
                 example = example.replace("|", "\\|").replace("\n", " ")[:220]
-                lines.append(f"| {variant} | {refused}/{len(items)} | {example} |")
+                probe_count = f"{refused}/{len(items)}" if items else "not measured"
+                lines.append(f"| {variant} | {probe_count} | {example} |")
         lines.extend(["", "| Variant | Outcome | VRAM peak MiB | VRAM delta MiB | RAM PSS peak MiB | MemAvailable min MiB | Swap I/O MiB | Cache hit estimate | GPU/backend verification |", "|---|---|---:|---:|---:|---:|---:|---:|---|"])
-        for (candidate, variant), items in sorted(session_group.items()):
-            if candidate != model:
+        session_variants = sorted(set(variants) | {variant for candidate, variant in session_group if candidate == model})
+        for variant in session_variants:
+            items = session_group.get((model, variant), [])
+            if not items:
+                lines.append(f"| {variant} | no session data | — | — | — | — | — | — | unknown |")
                 continue
             vram = median([float(item["vram_peak_bytes"]) / (1024 * 1024) for item in items if item.get("vram_peak_bytes") is not None])
             vram_delta = median([float(item["vram_delta_bytes"]) / (1024 * 1024) for item in items if item.get("vram_delta_bytes") is not None])
@@ -1143,9 +1158,17 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
                     else:
                         workload_failures.append(item["failure"])
             if workload_failures:
+                detail = next((str(message) for message in workload_failures if message), "")
+                detail = " ".join(detail.split()).replace("|", "/")[:160]
                 outcome = f"workload failed ({len(workload_failures)})"
+                if detail:
+                    outcome += f": {detail}"
             elif cache_probe_failures:
+                detail = next((str(message) for message in cache_probe_failures if message), "")
+                detail = " ".join(detail.split()).replace("|", "/")[:160]
                 outcome = f"workloads complete; cache probe failed ({len(cache_probe_failures)})"
+                if detail:
+                    outcome += f": {detail}"
             else:
                 outcome = "completed"
             lines.append(f"| {variant} | {outcome} | {vram if vram is not None else '—'} | {vram_delta if vram_delta is not None else '—'} | {ram if ram is not None else '—'} | {mem_available if mem_available is not None else '—'} | {swap_io if swap_io is not None else '—'} | {f'{cache:.1f}%' if cache is not None else '—'} | {'; '.join(states)} |")
