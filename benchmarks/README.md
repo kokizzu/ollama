@@ -131,10 +131,10 @@ any additional default is selected.
 
 ## Recorded RX 6600 XT results (2026-12-20)
 
-The six-model comparison used the upstream `ollama/ollama` baseline at
+The seven-model comparison used the upstream `ollama/ollama` baseline at
 `8a71c43b48a2f3adc89651b62d0ee95060f08cea`, pinned llama.cpp `b13494`, Vulkan
 through RADV, three alternating repeats, and an 8K context. It covers Qwen3
-1.7B/30B, Qwen3.5 4B MTP/9B, MiMo 9B, and Gemma4 E4B. Per-model results,
+1.7B/30B, Qwen3.5 4B MTP/9B, MiMo 9B, Gemma4 E4B, and LFM3 1.7B. Per-model results,
 correctness checks, memory, context, rejected variants, and reproduction
 commands are in `benchmarks/results/rx6600xt-20261220-final.md`; its raw merged
 JSONL and SVG chart are beside it. The source JSONL sweeps retain the exact
@@ -152,6 +152,7 @@ explicit user settings take precedence. `OLLAMA_AUTO_OPTIMIZATIONS=0` opts out.
 | `qwen3.5:4b-mtp-q4_K_M` | q8_0 KV + MTP depth 2 | +19.1% / +5.6% / +18.8% / +29.9% | 6,591 MiB | 3/3 each |
 | `qwen3.5:9b-q4_K_M` | q8_0 KV + fit target 512 | +186.0% / +196.8% / +213.8% / +205.5% | 8,011 MiB | 3/3 each |
 | `mimo-v2.6:9b-q4_K_M` | q8_0 KV + fit target 512 | +100.8% / +93.7% / +88.0% / +82.8% | 7,597 MiB | 3/3 each |
+| `lfm3:1.7b` | no LFM3-specific profile | -2.6% / -10.6% / -0.4% / +0.2% | 4,420 MiB | 3/3 each |
 
 The automatic-profile validations are recorded separately in
 `benchmarks/results/rx6600xt-20261220T164840+0800.md` and
@@ -161,17 +162,29 @@ offload, positive GPU activity, and passing core workload checks. The matrix
 uses focused output checks, not a broad model-quality evaluation; the neutral
 refusal probe does not establish general uncensored behavior.
 
+LFM3 is a strong small-model option for tool and agent work. On this GPU it
+generated 112/108/111/125 tokens/s for coding/JSON/long-context/prose, about
+35%/44%/68%/96% faster than the Qwen3.5 4B automatic profile, while using
+2,171 MiB less peak VRAM. It passed the same five focused checks 3/3; this is
+not a full quality evaluation. Liquid AI's report gives LFM3 a 49.37 unweighted
+mean over 29 scores versus Qwen3.5 9B's 47.24, with LFM3 strongest in agents,
+tool use, and instruction following. It trails Qwen on agentic coding and
+long-context retrieval. Those scores are from the model maker's BF16/vLLM
+evaluation and are not an independent reproduction ([technical report](https://arxiv.org/html/2612.00514#S7)).
+The same-hardware LFM3 run, including raw results and chart, is in
+`benchmarks/results/rx6600xt-20261220T174355+0800.md` and adjacent files.
+
 The other tested variants did not qualify: smaller Qwen3 and Gemma4 showed no
 repeatable core-workload gain; Qwen3 30B CPU-MoE/fit variants were slower and
 produced substantial swap I/O; Flash Attention off caused CPU fallback in
 some runs. The pinned llama.cpp supports `--cpu-moe` and `--n-cpu-moe`, but not
 `--moe-cache-mib` or `--moe-cache-cpu-share`. ROCm was unavailable on this host.
 
-Regenerate the combined six-model report and SVG from the three source sweeps
+Regenerate the combined seven-model report and SVG from the four source sweeps
 with:
 
 ```sh
 make -s bench-merge-report \
-  OLLAMA_BENCH_RESULT_FILES='benchmarks/results/rx6600xt-20261220T121511+0800.jsonl benchmarks/results/rx6600xt-20261220T131150+0800.jsonl benchmarks/results/rx6600xt-20261220T154358+0800.jsonl' \
+  OLLAMA_BENCH_RESULT_FILES='benchmarks/results/rx6600xt-20261220T121511+0800.jsonl benchmarks/results/rx6600xt-20261220T131150+0800.jsonl benchmarks/results/rx6600xt-20261220T154358+0800.jsonl benchmarks/results/rx6600xt-20261220T174355+0800.jsonl' \
   OLLAMA_BENCH_MERGED_RESULTS='benchmarks/results/rx6600xt-20261220-final.jsonl'
 ```
