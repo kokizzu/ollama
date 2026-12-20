@@ -11,8 +11,12 @@ api-llm-server)
 	mkdir -p "$gocache_dir"
 	GOCACHE="$gocache_dir" go test ./api ./llm ./server -count=1
 	;;
+model-renderers)
+	mkdir -p "$gocache_dir"
+	GOCACHE="$gocache_dir" go test ./model/renderers ./model/parsers -count=1
+	;;
 *)
-	printf 'usage: %s {api-llm-server}\n' "$0" >&2
+	printf 'usage: %s {api-llm-server|model-renderers}\n' "$0" >&2
 	exit 2
 	;;
 esac
