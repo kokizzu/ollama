@@ -22,6 +22,12 @@ import (
 	"github.com/ollama/ollama/manifest"
 )
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
 // chunkedSession tracks accumulated PATCH body bytes for an upload session.
 // Tests that mock the registry use it to handle the GGUF-style POST → PATCH →
 // PUT-finalize flow without each test reimplementing the bookkeeping.
@@ -85,10 +91,6 @@ func createTestBlob(t *testing.T, dir string, size int) (Blob, []byte) {
 
 	return Blob{Digest: digest, Size: int64(size)}, data
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestTransferDigests(t *testing.T) {
 	root := t.TempDir()
@@ -992,7 +994,7 @@ func TestUploadParallelism(t *testing.T) {
 		blobs[i], _ = createTestBlob(t, clientDir, 1024+i*100)
 	}
 
-	var activeRequests atomic.Int32
+	var activeUploads atomic.Int32
 	var maxConcurrent atomic.Int32
 	var uploadedBlobs sync.Map
 	var uploadID atomic.Int32
@@ -1000,17 +1002,6 @@ func TestUploadParallelism(t *testing.T) {
 
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		current := activeRequests.Add(1)
-		defer activeRequests.Add(-1)
-
-		// Track max concurrent
-		for {
-			old := maxConcurrent.Load()
-			if current <= old || maxConcurrent.CompareAndSwap(old, current) {
-				break
-			}
-		}
-
 		switch r.Method {
 		case http.MethodHead:
 			http.NotFound(w, r)
@@ -1021,6 +1012,15 @@ func TestUploadParallelism(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 
 		case http.MethodPatch:
+			// Count requests carrying blob data, not the upload setup or commit.
+			current := activeUploads.Add(1)
+			defer activeUploads.Add(-1)
+			for {
+				old := maxConcurrent.Load()
+				if current <= old || maxConcurrent.CompareAndSwap(old, current) {
+					break
+				}
+			}
 			time.Sleep(50 * time.Millisecond) // simulate upload time on body chunk
 			session.recordPatch(w, r)
 
@@ -1038,10 +1038,11 @@ func TestUploadParallelism(t *testing.T) {
 
 	start := time.Now()
 	err := Upload(context.Background(), UploadOptions{
-		Blobs:       blobs,
-		BaseURL:     server.URL,
-		SrcDir:      clientDir,
-		Concurrency: 4,
+		Blobs:           blobs,
+		BaseURL:         server.URL,
+		SrcDir:          clientDir,
+		Concurrency:     4,
+		BodyConcurrency: 4,
 	})
 	elapsed := time.Since(start)
 
@@ -1057,10 +1058,10 @@ func TestUploadParallelism(t *testing.T) {
 	}
 
 	if maxConcurrent.Load() < 2 {
-		t.Errorf("Max concurrent requests was %d, expected at least 2", maxConcurrent.Load())
+		t.Errorf("Max concurrent upload body requests was %d, expected at least 2", maxConcurrent.Load())
 	}
 
-	t.Logf("Uploaded %d blobs in %v with max %d concurrent requests", numBlobs, elapsed, maxConcurrent.Load())
+	t.Logf("Uploaded %d blobs in %v with max %d concurrent upload body requests", numBlobs, elapsed, maxConcurrent.Load())
 }
 
 // ==================== Stall Detection Test ====================
@@ -1577,10 +1578,12 @@ func TestDefaultUserAgent(t *testing.T) {
 
 // TestManifestPush verifies that manifest is pushed after blobs
 func TestManifestPush(t *testing.T) {
+	const mediaType = "application/vnd.docker.distribution.manifest.v2+json"
+
 	clientDir := t.TempDir()
 	blob, _ := createTestBlob(t, clientDir, 1000)
 
-	testManifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json"}`)
+	testManifest := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `"}`)
 	testRepo := "library/test-model"
 	testRef := "latest"
 
@@ -1620,12 +1623,13 @@ func TestManifestPush(t *testing.T) {
 	serverURL = server.URL
 
 	err := Upload(context.Background(), UploadOptions{
-		Blobs:       []Blob{blob},
-		BaseURL:     server.URL,
-		SrcDir:      clientDir,
-		Manifest:    testManifest,
-		ManifestRef: testRef,
-		Repository:  testRepo,
+		Blobs:             []Blob{blob},
+		BaseURL:           server.URL,
+		SrcDir:            clientDir,
+		Manifest:          testManifest,
+		ManifestMediaType: mediaType,
+		ManifestRef:       testRef,
+		Repository:        testRepo,
 	})
 	if err != nil {
 		t.Fatalf("Upload failed: %v", err)
@@ -1645,11 +1649,43 @@ func TestManifestPush(t *testing.T) {
 		t.Errorf("Manifest path mismatch: got %s, want %s", manifestPath, expectedPath)
 	}
 
-	if manifestContentType != "application/vnd.docker.distribution.manifest.v2+json" {
+	if manifestContentType != mediaType {
 		t.Errorf("Manifest content type mismatch: got %s", manifestContentType)
 	}
 
 	t.Logf("Manifest push test passed: received %d bytes at %s", len(manifestReceived), manifestPath)
+}
+
+func TestPushManifestContentType(t *testing.T) {
+	const mediaType = "application/vnd.ollama.manifest.list.v2+json"
+
+	var gotContentType, gotPath string
+	u := &uploader{
+		client: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotContentType = req.Header.Get("Content-Type")
+				gotPath = req.URL.Path
+				return &http.Response{
+					StatusCode: http.StatusCreated,
+					Body:       io.NopCloser(strings.NewReader("")),
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}),
+		},
+		baseURL:   "https://example.com",
+		userAgent: "test",
+	}
+
+	if err := u.pushManifest(context.Background(), "library/test-model", "latest", []byte("{}"), mediaType); err != nil {
+		t.Fatal(err)
+	}
+	if gotContentType != mediaType {
+		t.Fatalf("content type = %q, want %q", gotContentType, mediaType)
+	}
+	if gotPath != "/v2/library/test-model/manifests/latest" {
+		t.Fatalf("path = %q", gotPath)
+	}
 }
 
 // ==================== Throughput Benchmarks ====================

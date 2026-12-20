@@ -33,6 +33,8 @@ type Qwen3CoderParser struct {
 	acc       strings.Builder
 	tools     []api.Tool
 	callIndex int
+	// callSpace is the whitespace trimmed before the call being collected.
+	callSpace string
 }
 
 func (p *Qwen3CoderParser) HasToolSupport() bool {
@@ -84,6 +86,15 @@ func (p *Qwen3CoderParser) Add(s string, done bool) (content string, thinking st
 		case qwenEventRawToolCall:
 			toolCall, err := parseToolCall(event, p.tools)
 			if err != nil {
+				// A request without tools asked for text, so a call we can't
+				// parse (such as a fine-tune's JSON call) goes back exactly as
+				// the model wrote it. With tools, a client could mistake that
+				// text for the final answer, so it stays an error.
+				if len(p.tools) == 0 {
+					slog.Debug("qwen tool call not parsed, returning it as content", "error", err)
+					sb.WriteString(event.spaceBefore + toolOpenTag + event.raw + toolCloseTag + event.spaceAfter)
+					continue
+				}
 				slog.Warn("qwen tool call parsing failed", "error", err)
 				return "", "", nil, err
 			}
@@ -133,6 +144,8 @@ type qwenEvent interface {
 
 type qwenEventRawToolCall struct {
 	raw string
+	// the whitespace trimmed around the call's tags
+	spaceBefore, spaceAfter string
 }
 
 type qwenEventContent struct {
@@ -157,6 +170,7 @@ func eat(p *Qwen3CoderParser) ([]qwenEvent, bool) {
 			split := strings.SplitN(p.acc.String(), toolOpenTag, 2)
 			before := split[0]
 			before = strings.TrimRightFunc(before, unicode.IsSpace)
+			p.callSpace = split[0][len(before):]
 			if len(before) > 0 {
 				events = append(events, qwenEventContent{content: before})
 			}
@@ -205,7 +219,11 @@ func eat(p *Qwen3CoderParser) ([]qwenEvent, bool) {
 			after := strings.TrimLeftFunc(split[1], unicode.IsSpace)
 			p.acc.Reset()
 			p.acc.WriteString(after)
-			events = append(events, qwenEventRawToolCall{raw: before})
+			events = append(events, qwenEventRawToolCall{
+				raw:         before,
+				spaceBefore: p.callSpace,
+				spaceAfter:  split[1][:len(split[1])-len(after)],
+			})
 			p.state = qwenParserState_LookingForToolStart
 			return events, true
 		} else {
@@ -439,11 +457,25 @@ func transformToXML(raw string) string {
 	// xml tags we just emitted
 	var out strings.Builder
 	lastIdx := 0
+	parameterDepth := 0
 	for _, loc := range qwenXMLTagRegex.FindAllStringIndex(transformed, -1) {
 		if loc[0] > lastIdx {
 			escapeTextNode(&out, transformed[lastIdx:loc[0]])
 		}
-		out.WriteString(transformed[loc[0]:loc[1]])
+		tag := transformed[loc[0]:loc[1]]
+		switch {
+		case strings.HasPrefix(tag, "<parameter"):
+			parameterDepth++
+		case tag == "</parameter>" && parameterDepth > 0:
+			parameterDepth--
+		}
+		// Only a function-level close ends the call. A parameter can contain
+		// this literal text, but still needs its own closing tag.
+		if tag == "</function>" && parameterDepth > 0 {
+			escapeTextNode(&out, tag)
+		} else {
+			out.WriteString(tag)
+		}
 		lastIdx = loc[1]
 	}
 	if lastIdx < len(transformed) {

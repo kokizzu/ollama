@@ -2,11 +2,11 @@ package tokenizer
 
 import (
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -14,155 +14,48 @@ const (
 	encodeParallelMinChunksPerWorker = 8
 )
 
-type tokenMatch struct {
-	start int
-	end   int
-}
-
 type encodeChunk struct {
 	text      string
 	isSpecial bool
 }
 
-// isNonNewlineWhitespace returns true if s contains only whitespace characters (no newlines)
-func isNonNewlineWhitespace(s string) bool {
-	if s == "" {
-		return false
+func (t *Tokenizer) normalize(s string) string {
+	if t.normalizeNFC {
+		s = norm.NFC.String(s)
 	}
-	for _, r := range s {
-		if r == '\n' || r == '\r' {
-			return false
-		}
-		if !unicode.IsSpace(r) {
-			return false
-		}
+	if t.normalizeSpaces {
+		s = strings.ReplaceAll(s, " ", "▁")
 	}
-	return true
-}
-
-// splitBySpecialTokens splits text into parts, keeping special tokens as separate elements
-func (t *Tokenizer) splitBySpecialTokens(s string) []string {
-	if len(t.specialTokens) == 0 {
-		return []string{s}
-	}
-
-	tokens := t.sortedSpecialTokens
-	if len(tokens) == 0 {
-		// Fallback for tokenizers constructed outside the loaders.
-		tokens = make([]string, 0, len(t.specialTokens))
-		for tok := range t.specialTokens {
-			tokens = append(tokens, tok)
-		}
-		sort.Slice(tokens, func(i, j int) bool {
-			return len(tokens[i]) > len(tokens[j])
-		})
-	}
-
-	var result []string
-	remaining := s
-
-	for len(remaining) > 0 {
-		found := false
-		for _, tok := range tokens {
-			if strings.HasPrefix(remaining, tok) {
-				result = append(result, tok)
-				remaining = remaining[len(tok):]
-				found = true
-				break
-			}
-		}
-		if !found {
-			// Find next special token position
-			nextPos := len(remaining)
-			for _, tok := range tokens {
-				if idx := strings.Index(remaining, tok); idx != -1 && idx < nextPos {
-					nextPos = idx
-				}
-			}
-			if nextPos > 0 {
-				result = append(result, remaining[:nextPos])
-			}
-			remaining = remaining[nextPos:]
-		}
-	}
-
-	return result
-}
-
-func adjustWhitespaceBoundary(part string, curr, next *tokenMatch, spaceBeforePunct bool) {
-	m := part[curr.start:curr.end]
-	nextText := part[next.start:next.end]
-
-	if !isNonNewlineWhitespace(m) || len(nextText) == 0 {
-		return
-	}
-
-	firstRune, _ := utf8.DecodeRuneInString(nextText)
-	shiftASCIIOnly := !unicode.IsLetter(firstRune)
-	if shiftASCIIOnly && (!spaceBeforePunct || unicode.IsNumber(firstRune) || unicode.IsSpace(firstRune)) {
-		return
-	}
-
-	lastSpaceStart := curr.end
-	for j := curr.end; j > curr.start; {
-		r, size := utf8.DecodeLastRuneInString(part[curr.start:j])
-		if unicode.IsSpace(r) {
-			if shiftASCIIOnly && r != ' ' {
-				return
-			}
-			lastSpaceStart = j - size
-			break
-		}
-		j -= size
-	}
-	if lastSpaceStart > curr.start {
-		curr.end = lastSpaceStart
-		next.start = lastSpaceStart
-	} else {
-		next.start = curr.start
-		curr.end = curr.start
-	}
+	return s
 }
 
 func (t *Tokenizer) forEachPartChunk(part string, fn func(encodeChunk)) {
-	if _, ok := t.specialTokens[part]; ok {
-		fn(encodeChunk{text: part, isSpecial: true})
-		return
-	}
-
 	if t.pretokenizer == nil {
+		if t.metaspace != nil && t.metaspace.Split {
+			start := 0
+			for i, r := range part {
+				if i > 0 && r == '▁' {
+					fn(encodeChunk{text: part[start:i]})
+					start = i
+				}
+			}
+			fn(encodeChunk{text: part[start:]})
+			return
+		}
 		fn(encodeChunk{text: part, isSpecial: false})
 		return
 	}
 
-	re := t.pretokenizer
-	offset := 0
-	loc := re.FindStringIndex(part[offset:])
-	if loc == nil {
-		return
+	parts := []string{part}
+	for _, stage := range t.pretokenizer {
+		var next []string
+		for _, text := range parts {
+			next = append(next, stage.split(text)...)
+		}
+		parts = next
 	}
-
-	curr := tokenMatch{start: offset + loc[0], end: offset + loc[1]}
-	offset += loc[1]
-
-	for {
-		loc = re.FindStringIndex(part[offset:])
-		if loc == nil {
-			if curr.end > curr.start {
-				fn(encodeChunk{text: part[curr.start:curr.end], isSpecial: false})
-			}
-			return
-		}
-
-		next := tokenMatch{start: offset + loc[0], end: offset + loc[1]}
-		offset += loc[1]
-
-		adjustWhitespaceBoundary(part, &curr, &next, t.pretokenizerSpaceBeforePunctuation)
-
-		if curr.end > curr.start {
-			fn(encodeChunk{text: part[curr.start:curr.end], isSpecial: false})
-		}
-		curr = next
+	for _, text := range parts {
+		fn(encodeChunk{text: text})
 	}
 }
 
@@ -177,17 +70,121 @@ func (t *Tokenizer) appendEncodedChunk(ids []int32, c encodeChunk) []int32 {
 	return t.encodeChunkInto(c.text, ids)
 }
 
+// EncodeLiteral preserves added-token boundaries but encodes the text in
+// each span with ordinary BPE instead of substituting an added-token ID.
+func (t *Tokenizer) EncodeLiteral(s string) []int32 {
+	parts := t.splitAddedTokens(s)
+	for i, part := range parts {
+		if part.isSpecial {
+			// The matcher returns the dictionary spelling, not its normalized key.
+			parts[i] = encodeChunk{text: t.normalize(part.text)}
+		}
+	}
+	return t.encodeParts(parts, len(s), false)
+}
+
 // Encode tokenizes text to token IDs.
-// Parallel encoding is used only for very large inputs with enough chunks per worker.
 func (t *Tokenizer) Encode(s string, addBOS bool) []int32 {
-	// First: split by special tokens
-	parts := t.splitBySpecialTokens(s)
+	return t.encodeParts(t.splitAddedTokens(s), len(s), addBOS)
+}
+
+// Segment is a piece of a prompt to encode. Literal text never matches added
+// tokens. Tokens, if set, are Text's IDs and are used as they are.
+type Segment struct {
+	Text    string
+	Literal bool
+	Tokens  []int32
+}
+
+// EncodeSegments encodes segments as Encode would their concatenation,
+// except that literal text never matches added tokens and given tokens are
+// kept.
+func (t *Tokenizer) EncodeSegments(segments []Segment, addBOS bool) []int32 {
+	var ids []int32
+	if addBOS && t.vocab.BOS >= 0 {
+		ids = append(ids, t.vocab.BOS)
+	}
+	start := 0
+	for i, seg := range segments {
+		if seg.Tokens != nil {
+			ids = append(ids, t.encodeTextSegments(segments[start:i])...)
+			ids = append(ids, seg.Tokens...)
+			start = i + 1
+		}
+	}
+	return append(ids, t.encodeTextSegments(segments[start:])...)
+}
+
+func (t *Tokenizer) encodeTextSegments(segments []Segment) []int32 {
+	var parts []encodeChunk
+	inputBytes := 0
+	for _, seg := range segments {
+		if seg.Text == "" {
+			continue
+		}
+		inputBytes += len(seg.Text)
+		next := []encodeChunk{{text: t.normalize(seg.Text)}}
+		if !seg.Literal {
+			next = t.splitAddedTokens(seg.Text)
+		}
+		for _, part := range next {
+			if n := len(parts); n > 0 && !part.isSpecial && !parts[n-1].isSpecial {
+				parts[n-1].text += part.text
+				continue
+			}
+			parts = append(parts, part)
+		}
+	}
+	return t.encodeParts(parts, inputBytes, false)
+}
+
+func (t *Tokenizer) splitAddedTokens(s string) []encodeChunk {
+	// Match normalized=false tokens first so normalization cannot change their
+	// identity. Normalized tokens match anywhere in the remaining text, before
+	// pretokenizer prefixes are inserted.
+	parts := t.specialTokenMatcher.split(s)
+	for i := range parts {
+		if !parts[i].isSpecial {
+			parts[i].text = t.normalize(parts[i].text)
+		}
+	}
+	if len(t.normalizedTokenMatcher.children) > 0 {
+		var normalized []encodeChunk
+		for _, part := range parts {
+			if part.isSpecial {
+				normalized = append(normalized, part)
+			} else {
+				normalized = append(normalized, t.normalizedTokenMatcher.split(part.text)...)
+			}
+		}
+		parts = normalized
+	}
+	return parts
+}
+
+func (t *Tokenizer) encodeParts(parts []encodeChunk, inputBytes int, addBOS bool) []int32 {
+	if t.metaspace != nil {
+		for i, part := range parts {
+			if part.isSpecial {
+				continue
+			}
+			part.text = strings.ReplaceAll(part.text, " ", "▁")
+			if (t.metaspace.PrependScheme == "always" || (t.metaspace.PrependScheme == "first" && i == 0)) && !strings.HasPrefix(part.text, "▁") {
+				part.text = "▁" + part.text
+			}
+			parts[i] = part
+		}
+	}
 
 	// Fast path: encode sequentially without materializing chunk slices.
-	if len(s) < encodeParallelMinInputBytes {
+	if inputBytes < encodeParallelMinInputBytes || runtime.GOMAXPROCS(0) == 1 {
 		var ids []int32
 		for _, part := range parts {
-			t.forEachPartChunk(part, func(c encodeChunk) {
+			if part.isSpecial {
+				ids = t.appendEncodedChunk(ids, part)
+				continue
+			}
+			t.forEachPartChunk(part.text, func(c encodeChunk) {
 				ids = t.appendEncodedChunk(ids, c)
 			})
 		}
@@ -201,7 +198,11 @@ func (t *Tokenizer) Encode(s string, addBOS bool) []int32 {
 	// For large inputs collect chunks to enable parallel processing.
 	var allChunks []encodeChunk
 	for _, part := range parts {
-		t.forEachPartChunk(part, func(c encodeChunk) {
+		if part.isSpecial {
+			allChunks = append(allChunks, part)
+			continue
+		}
+		t.forEachPartChunk(part.text, func(c encodeChunk) {
 			allChunks = append(allChunks, c)
 		})
 	}
@@ -282,9 +283,12 @@ func (t *Tokenizer) encodeChunkInto(s string, ids []int32) []int32 {
 		encoded = sb.String()
 	}
 
-	// Fast path: check if entire chunk is a single token
-	if id, ok := t.vocab.Reverse[encoded]; ok {
-		return append(ids, id)
+	// A whole-vocabulary match can bypass ranked merges only when the model
+	// requests it. Otherwise a higher-priority pair may split that same word.
+	if t.ignoreMerges || utf8.RuneCountInString(encoded) == 1 {
+		if id, ok := t.vocab.Reverse[encoded]; ok {
+			return append(ids, id)
+		}
 	}
 
 	return t.encodeBPEMerge(encoded, ids)
