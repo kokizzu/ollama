@@ -10,6 +10,30 @@ from unittest.mock import patch
 import benchmark_matrix
 
 
+class BenchmarkPathTests(unittest.TestCase):
+    def test_build_root_defaults_to_checkout_and_accepts_explicit_path(self):
+        checkout = Path("/tmp/ollama-checkout")
+        self.assertEqual(
+            benchmark_matrix.resolve_bench_root(checkout, None),
+            checkout / "build" / "bench",
+        )
+        self.assertEqual(
+            benchmark_matrix.resolve_bench_root(checkout, "/mnt/team512/ollama-bench"),
+            Path("/mnt/team512/ollama-bench"),
+        )
+
+    def test_baseline_commit_comes_from_verified_source_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bench_root = Path(directory)
+            marker = bench_root / "upstream-baseline" / "source.commit"
+            marker.parent.mkdir()
+            marker.write_text("8a71c43b48a2f3adc89651b62d0ee95060f08cea\n", encoding="utf-8")
+            self.assertEqual(
+                benchmark_matrix.baseline_commit_for_build(bench_root),
+                "8a71c43b48a2f3adc89651b62d0ee95060f08cea",
+            )
+
+
 class RequestJSONTests(unittest.TestCase):
     def test_http_error_includes_response_body(self):
         body = b'{"error":"registry returned an upstream failure"}'

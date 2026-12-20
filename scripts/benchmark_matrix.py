@@ -26,7 +26,24 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BENCH_ROOT = ROOT / "build" / "bench"
+
+
+def resolve_bench_root(root: Path, configured: str | None) -> Path:
+    return Path(configured).expanduser() if configured else root / "build" / "bench"
+
+
+def baseline_commit_for_build(bench_root: Path) -> str:
+    marker = bench_root / "upstream-baseline" / "source.commit"
+    try:
+        commit = marker.read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise RuntimeError(f"missing verified baseline source marker: {marker}") from error
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RuntimeError(f"invalid baseline source marker: {marker}")
+    return commit
+
+
+BENCH_ROOT = resolve_bench_root(ROOT, os.environ.get("OLLAMA_BENCH_BUILD_ROOT"))
 BASELINE_BIN = BENCH_ROOT / "upstream-baseline" / "ollama"
 FORK_BIN = BENCH_ROOT / "fork-vulkan" / "ollama"
 MODEL_STORE = Path(os.environ.get("OLLAMA_BENCH_MODEL_STORE", "/mnt/team512/.ollama/models"))
@@ -878,10 +895,11 @@ def run_benchmarks() -> int:
     metadata = {
         "record_type": "metadata",
         "started_at": now(),
-        "baseline_commit": "1abe35e6e6e777e858bbfbba283667ee8d516801",
+        "baseline_commit": baseline_commit_for_build(BENCH_ROOT),
         "fork_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "llama_cpp_version": (ROOT / "LLAMA_CPP_VERSION").read_text().strip(),
         "backend": "Vulkan/RADV, unless logs show otherwise",
+        "build_root": str(BENCH_ROOT),
         "think_policy": "Use think=false when advertised; otherwise preserve the model-advertised default and check answer content separately from thinking text.",
         "models": REQUESTED_MODELS,
         "variants": REQUESTED_VARIANTS or "all applicable",

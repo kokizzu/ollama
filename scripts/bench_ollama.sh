@@ -3,13 +3,14 @@
 set -eu
 
 repo_root=$(git rev-parse --show-toplevel)
-baseline_commit=1abe35e6e6e777e858bbfbba283667ee8d516801
-baseline_dir="$repo_root/build/bench/upstream-baseline"
+baseline_commit=${OLLAMA_BENCH_BASELINE_COMMIT:-8a71c43b48a2f3adc89651b62d0ee95060f08cea}
+bench_root=${OLLAMA_BENCH_BUILD_ROOT:-"$repo_root/build/bench"}
+baseline_dir="$bench_root/upstream-baseline"
 baseline_source="$baseline_dir/source"
 baseline_source_stage="$baseline_dir/source.stage"
 baseline_archive="$baseline_dir/upstream-baseline.tar"
 baseline_marker="$baseline_dir/source.commit"
-fork_dir="$repo_root/build/bench/fork-vulkan"
+fork_dir="$bench_root/fork-vulkan"
 gocache_dir=${OLLAMA_BENCH_GOCACHE:-"$baseline_dir/go-cache"}
 shader_tool_dir="$baseline_dir/tool-bin"
 spirv_headers_source="$baseline_dir/_deps/spirv-headers-src"
@@ -56,7 +57,7 @@ fi
 
 if [ "$variant" = "baseline" ]; then
 	source_commit=$baseline_commit
-	source_ref=origin/main
+	source_ref='ollama/ollama main'
 	llama_cpp_version=$(git -C "$repo_root" show "$baseline_commit:LLAMA_CPP_VERSION")
 else
 	source_commit=$(git -C "$repo_root" rev-parse HEAD)

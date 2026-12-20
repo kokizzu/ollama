@@ -4,6 +4,24 @@ These scripts compare the frozen upstream build with this checkout on the
 machine running the tests. They use a private Ollama server on a temporary
 localhost port and never stop or replace the installed Ollama service.
 
+The current synchronized comparison uses the unmodified official
+`ollama/ollama` main snapshot `8a71c43b48a2f3adc89651b62d0ee95060f08cea` and
+fork commit `f207b465fc2a84f16459d6ff78382b70b391171d`. Both builds use
+llama.cpp `b13494`. The harness reads the baseline commit from the verified
+`source.commit` marker so reports identify the binary that was actually built.
+Set `OLLAMA_BENCH_BUILD_ROOT` to keep CMake outputs off the checkout filesystem;
+the value must be supplied to both build and run commands.
+
+For example, with build outputs and models on `/mnt/team512`:
+
+```sh
+export OLLAMA_BENCH_BUILD_ROOT=/mnt/team512/ollama-bench
+make -s bench-build-baseline
+make -s bench-build-fork-vulkan
+make -s bench-validate-matrix
+make -s bench-run-remaining-models
+```
+
 ## Run
 
 ```sh
@@ -82,7 +100,7 @@ Correctness checks validate JSON, Python syntax/signature, a retrieval marker,
 and minimum prose length. They are focused regression checks, not a complete
 quality evaluation.
 
-The pinned llama.cpp `b11232` already enables memory fit by default, including
+The pinned llama.cpp `b13494` already enables memory fit by default, including
 automatic CPU MoE placement when needed. It supports `--cpu-moe` and
 `--n-cpu-moe`, but not `--moe-cache-mib` or `--moe-cache-cpu-share`. Ollama
 already requests Flash Attention `auto` on supported backends. The benchmark
