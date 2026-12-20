@@ -462,6 +462,13 @@ def build_variants(traits: dict[str, Any]) -> list[dict[str, Any]]:
                 {"name": "fork-mtp-4", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 4}},
                 {"name": "fork-mtp-8", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 8}},
                 {"name": "fork-mtp-off", "source": "fork", "env": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "options": {"draft_num_predict": 0}},
+                {"name": "upstream-mtp-off-flash-off", "source": "baseline", "env": {"OLLAMA_FLASH_ATTENTION": "0"}, "options": {"draft_num_predict": 0}},
+                {
+                    "name": "fork-mtp-off-flash-off",
+                    "source": "fork",
+                    "env": {"OLLAMA_KV_CACHE_TYPE": "f16", "OLLAMA_FLASH_ATTENTION": "0"},
+                    "options": {"draft_num_predict": 0},
+                },
                 {
                     "name": "kv-q8-mtp-2",
                     "source": "fork",
@@ -1315,13 +1322,16 @@ def validate() -> int:
         if not installed_traits["has_mtp"] or installed_traits["mtp_source"] != "draft-sidecar":
             raise ValueError("local Qwen3.5 MTP draft sidecar was not detected")
     mtp_names = {variant["name"] for variant in build_variants({"is_moe": False, "layers": 32, "has_mtp": True})}
-    if not {"upstream-mtp-4", "upstream-mtp-off", "fork-mtp-1", "fork-mtp-2", "fork-mtp-4", "fork-mtp-8", "fork-mtp-off", "kv-q8-mtp-2"}.issubset(mtp_names):
+    if not {"upstream-mtp-4", "upstream-mtp-off", "upstream-mtp-off-flash-off", "fork-mtp-1", "fork-mtp-2", "fork-mtp-4", "fork-mtp-8", "fork-mtp-off", "fork-mtp-off-flash-off", "kv-q8-mtp-2"}.issubset(mtp_names):
         raise ValueError("MTP matrix must include explicit draft depths and an opt-out")
     mtp_variants = {variant["name"]: variant for variant in build_variants({"is_moe": False, "layers": 32, "has_mtp": True})}
     if mtp_variants["upstream-mtp-off"]["source"] != "baseline" or mtp_variants["upstream-mtp-off"]["options"].get("draft_num_predict") != 0:
         raise ValueError("the upstream MTP-off variant must preserve the baseline runner and explicitly disable drafting")
     if mtp_variants["fork-mtp-off"]["options"].get("draft_num_predict") != 0:
         raise ValueError("the fork MTP-off variant must explicitly disable drafting")
+    for name in ("upstream-mtp-off-flash-off", "fork-mtp-off-flash-off"):
+        if mtp_variants[name]["env"].get("OLLAMA_FLASH_ATTENTION") != "0" or mtp_variants[name]["options"].get("draft_num_predict") != 0:
+            raise ValueError(f"{name} must disable both flash attention and MTP")
     if mtp_variants["fork-mtp-2"]["env"].get("OLLAMA_KV_CACHE_TYPE") != "f16":
         raise ValueError("the isolated MTP variant must disable the automatic q8 KV default")
     if mtp_variants["kv-q8_0"]["options"].get("draft_num_predict") != 1:
