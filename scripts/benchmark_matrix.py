@@ -1245,12 +1245,14 @@ def merge_benchmark_results(input_paths: list[Path], output_path: Path) -> tuple
     if any(item is None for item in source_metadata):
         raise RuntimeError("every input must contain a metadata record")
     anchor = source_metadata[0]
-    comparable_fields = ("baseline_commit", "fork_commit", "llama_cpp_version", "repeats", "context_length")
+    comparable_fields = ("baseline_commit", "llama_cpp_version", "repeats", "context_length")
     seen_models: set[str] = set()
     for path, metadata, run_records in zip(normalized_inputs, source_metadata, source_records):
         mismatches = [field for field in comparable_fields if metadata.get(field) != anchor.get(field)]
         if mismatches:
             raise RuntimeError(f"cannot merge {path.name}: benchmark settings differ for {', '.join(mismatches)}")
+        if not metadata.get("fork_commit"):
+            raise RuntimeError(f"cannot merge {path.name}: fork_commit is missing")
         variants = set(metadata.get("variants", []))
         if not {"upstream-default", "fork-automatic"}.issubset(variants):
             raise RuntimeError(f"{path.name} is missing matched upstream-default and fork-automatic controls")
@@ -1274,6 +1276,7 @@ def merge_benchmark_results(input_paths: list[Path], output_path: Path) -> tuple
         source_runs.append({
             "file": display_path,
             "started_at": metadata.get("started_at"),
+            "fork_commit": metadata.get("fork_commit"),
             "models": metadata.get("models", []),
             "variants": metadata.get("variants", []),
             "repeats": metadata.get("repeats"),
@@ -1312,6 +1315,12 @@ def merge_benchmark_results(input_paths: list[Path], output_path: Path) -> tuple
         except ValueError:
             merged_metadata["merged_result_files"].append(str(path))
     merged_metadata["source_runs"] = source_runs
+    fork_commits = sorted({str(metadata["fork_commit"]) for metadata in source_metadata})
+    merged_metadata["fork_commits"] = fork_commits
+    if len(fork_commits) == 1:
+        merged_metadata["fork_commit"] = fork_commits[0]
+    else:
+        merged_metadata["fork_commit"] = None
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
@@ -1348,12 +1357,17 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
     for item in sessions:
         session_group[(item["model"], item["variant"])].append(item)
 
+    fork_commits = metadata.get("fork_commits", [])
+    if len(fork_commits) > 1:
+        fork_commit_line = "Fork commits vary by source run; see per-sweep provenance in Reproduction."
+    else:
+        fork_commit_line = f"Fork commit: `{metadata.get('fork_commit', 'unknown')}`"
     lines = [
         "# RX 6600 XT Ollama Vulkan Benchmark",
         "",
         f"Generated: {now()}",
         f"Baseline commit: `{metadata.get('baseline_commit', 'unknown')}`",
-        f"Fork commit: `{metadata.get('fork_commit', 'unknown')}`",
+        fork_commit_line,
         f"Pinned llama.cpp: `{metadata.get('llama_cpp_version', 'unknown')}`",
         f"Repeats: {metadata.get('repeats', 'unknown')}; context: {metadata.get('context_length', 'unknown')} tokens.",
         "",
@@ -1535,7 +1549,8 @@ def generate_report(results_path: Path, report_path: Path, chart_path: Path) -> 
             models_arg = ",".join(run.get("models", []))
             variants_arg = ",".join(run.get("variants", []))
             lines.append(
-                f"- `{run.get('file')}`: `OLLAMA_BENCH_BUILD_ROOT='{metadata.get('build_root', '')}' "
+                f"- `{run.get('file')}` (fork commit `{run.get('fork_commit', 'unknown')}`): "
+                f"`OLLAMA_BENCH_BUILD_ROOT='{metadata.get('build_root', '')}' "
                 f"OLLAMA_BENCH_MODEL_STORE='{metadata.get('model_store', '')}' OLLAMA_BENCH_MODELS='{models_arg}' "
                 f"OLLAMA_BENCH_VARIANTS='{variants_arg}' OLLAMA_BENCH_REPEATS='{run.get('repeats', '')}' "
                 f"OLLAMA_BENCH_CONTEXT='{run.get('context_length', '')}' make -s bench-run-hardware`"

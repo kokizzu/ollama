@@ -148,7 +148,7 @@ class ReportCoverageTests(unittest.TestCase):
                 run = [
                     {
                         "record_type": "metadata",
-                        **common,
+                        **dict(common, fork_commit="b" * 40 if model_name == "toy-a" else "c" * 40),
                         "models": [model_name],
                         "variants": variants,
                         "build_root": "/tmp/build",
@@ -186,6 +186,8 @@ class ReportCoverageTests(unittest.TestCase):
             measurements = [record for record in records if record.get("record_type") == "measurement"]
             models = {record["model"]: record for record in records if record.get("record_type") == "model"}
             self.assertEqual(metadata["models"], ["toy-a", "toy-b"])
+            self.assertEqual(metadata["fork_commits"], ["b" * 40, "c" * 40])
+            self.assertEqual([run["fork_commit"] for run in metadata["source_runs"]], ["b" * 40, "c" * 40])
             self.assertEqual(metadata["variants"], ["upstream-default", "fork-automatic", "flash-on", "kv-q8_0"])
             self.assertEqual(models["toy-a"]["benchmark_variants"], ["upstream-default", "fork-automatic", "flash-on"])
             self.assertEqual(models["toy-b"]["benchmark_variants"], ["upstream-default", "fork-automatic", "kv-q8_0"])
@@ -197,6 +199,8 @@ class ReportCoverageTests(unittest.TestCase):
             self.assertIn("Cold gen tok/s", report)
             self.assertIn("Automatic-default gate", report)
             self.assertIn("Regenerate this combined JSONL", report)
+            self.assertIn("Fork commits vary by source run", report)
+            self.assertIn("`" + "c" * 40 + "`", report)
             self.assertIn("toy-a", report)
 
     def test_merge_report_rejects_different_context_settings(self):
