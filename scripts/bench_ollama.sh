@@ -339,8 +339,16 @@ build-fork)
 		printf 'verified pinned llama.cpp source is missing; run make -s bench-build-baseline first\n' >&2
 		exit 1
 	fi
-	if [ "$(git -C "$baseline_dir/_deps/llama_cpp-src" rev-parse HEAD)" != "6f767fe960c3b97cf37fac4626c86400561ca1e4" ]; then
-		printf 'pinned llama.cpp source revision mismatch\n' >&2
+	baseline_llama_cpp_version=$(git -C "$repo_root" show "$baseline_commit:LLAMA_CPP_VERSION")
+	if [ "$llama_cpp_version" != "$baseline_llama_cpp_version" ]; then
+		printf 'upstream and fork llama.cpp version pins differ\n' >&2
+		exit 1
+	fi
+	llama_cpp_source="$baseline_dir/_deps/llama_cpp-src"
+	expected_llama_cpp_commit=$(git -C "$llama_cpp_source" rev-parse "${llama_cpp_version}^{commit}")
+	actual_llama_cpp_commit=$(git -C "$llama_cpp_source" rev-parse HEAD)
+	if [ "$actual_llama_cpp_commit" != "$expected_llama_cpp_commit" ]; then
+		printf 'pinned llama.cpp source revision mismatch for %s\n' "$llama_cpp_version" >&2
 		exit 1
 	fi
 	configure_fork
