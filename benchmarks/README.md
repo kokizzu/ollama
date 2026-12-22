@@ -1,5 +1,17 @@
 # Local Vulkan optimization benchmarks
 
+## Recorded RX 6600 XT results
+
+- [December 21–22 archive](archive/2026-12-21-22/README.md) includes the
+  Gemma 4 E4B and Qwen3.5 4B MTP comparison, individual trials and charts.
+- [Five models below 4B](archive/2026-12-21-22/shortlist.md) compares speed,
+  memory and correctness at 8,192 tokens. The advertised context limits
+  were not tested.
+- [RustingStrata and Ollama](archive/2026-12-21-22/rustingstrata.md) compares
+  Qwen3.5 2B Q8_0 with and without the vision projector.
+
+## Running the benchmarks
+
 These scripts compare the frozen upstream build with this checkout on the
 machine running the tests. They use a private Ollama server on a temporary
 localhost port and never stop or replace the installed Ollama service.
