@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="415" viewBox="0 0 680 415"><title>Median decode speed in tokens per second</title><rect width="680" height="415" fill="white"/><g font-family="sans-serif" font-size="14" fill="#172536"><text x="14" y="24" font-weight="bold">Qwen3.5 2B · Median generation speed (tok/s)</text>
+<text x="14" y="56">Q8_0</text><text x="101" y="56">coding</text><rect x="164" y="42" width="298.04" height="18" fill="#12635c"/><text x="470.04" y="56">93.14</text>
+<text x="14" y="82"></text><text x="101" y="82">json</text><rect x="164" y="68" width="290.34" height="18" fill="#305495"/><text x="462.34" y="82">90.73</text>
+<text x="14" y="108"></text><text x="101" y="108">prose</text><rect x="164" y="94" width="301.95" height="18" fill="#88522a"/><text x="473.95" y="108">94.36</text>
+<text x="14" y="149">Q6_K</text><text x="101" y="149">coding</text><rect x="164" y="135" width="366.52" height="18" fill="#12635c"/><text x="538.52" y="149">114.54</text>
+<text x="14" y="175"></text><text x="101" y="175">json</text><rect x="164" y="161" width="354.83" height="18" fill="#305495"/><text x="526.83" y="175">110.88</text>
+<text x="14" y="201"></text><text x="101" y="201">prose</text><rect x="164" y="187" width="370.72" height="18" fill="#88522a"/><text x="542.72" y="201">115.85</text>
+<text x="14" y="242">Q5_K_M</text><text x="101" y="242">coding</text><rect x="164" y="228" width="388.37" height="18" fill="#12635c"/><text x="560.37" y="242">121.37</text>
+<text x="14" y="268"></text><text x="101" y="268">json</text><rect x="164" y="254" width="377.74" height="18" fill="#305495"/><text x="549.74" y="268">118.04</text>
+<text x="14" y="294"></text><text x="101" y="294">prose</text><rect x="164" y="280" width="392.68" height="18" fill="#88522a"/><text x="564.68" y="294">122.71</text>
+<text x="14" y="335">Q4_K_M</text><text x="101" y="335">coding</text><rect x="164" y="321" width="418.94" height="18" fill="#12635c"/><text x="590.94" y="335">130.92</text>
+<text x="14" y="361"></text><text x="101" y="361">json</text><rect x="164" y="347" width="408.06" height="18" fill="#305495"/><text x="580.06" y="361">127.52</text>
+<text x="14" y="387"></text><text x="101" y="387">prose</text><rect x="164" y="373" width="423.50" height="18" fill="#88522a"/><text x="595.50" y="387">132.35</text>
+</g></svg>

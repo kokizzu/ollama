@@ -2,6 +2,8 @@
 
 ## Recorded RX 6600 XT results
 
+- [December 23 Qwen3.5 2B quantization comparison](archive/2026-12-23/README.md)
+  covers four RustingStrata variants, 96 measurements and a NOCA router check.
 - [December 21–22 archive](archive/2026-12-21-22/README.md) includes the
   Gemma 4 E4B and Qwen3.5 4B MTP comparison, individual trials and charts.
 - [Five models below 4B](archive/2026-12-21-22/shortlist.md) compares speed,
