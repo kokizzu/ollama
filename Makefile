@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-prepare-ifbench bench-verify-ifbench bench-run-ifbench bench-score-ifbench bench-prepare-longbench-v2 bench-verify-longbench-v2 bench-run-longbench-v2 bench-score-longbench-v2 bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-prepare-ifbench bench-verify-ifbench bench-run-ifbench bench-score-ifbench bench-prepare-longbench-v2 bench-verify-longbench-v2 bench-run-longbench-v2 bench-score-longbench-v2 bench-prepare-gpqa bench-verify-gpqa bench-run-gpqa bench-score-gpqa bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -31,6 +31,15 @@ LONGBENCH_UV_CACHE_DIR ?= $(LONGBENCH_ROOT)/uv-cache
 LONGBENCH_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
 LONGBENCH_MODE ?= no-thinking
 LONGBENCH_CONTEXT ?= 16384
+GPQA_ROOT ?= $(CURDIR)/benchmarks/results/gpqa-20261224
+GPQA_ARCHIVE ?= $(GPQA_ROOT)/dataset.zip
+GPQA_DATA_DIR ?= $(GPQA_ROOT)/data
+GPQA_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
+GPQA_BENCH_HELPER ?=
+GPQA_VARIANT ?= diamond
+GPQA_REPEATS ?= 4
+GPQA_LIMIT ?=
+GPQA_CONTEXT ?= 8192
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -109,6 +118,18 @@ bench-run-longbench-v2:
 
 bench-score-longbench-v2:
 	UV_CACHE_DIR='$(LONGBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with tokenizers python3 scripts/benchmark_longbench_v2.py score --mode '$(LONGBENCH_MODE)' --context '$(LONGBENCH_CONTEXT)' --data-dir '$(LONGBENCH_DATA_DIR)' --tokenizer '$(LONGBENCH_TOKENIZER)' --results-dir '$(LONGBENCH_RESULTS_DIR)'
+
+bench-prepare-gpqa:
+	python3 scripts/benchmark_gpqa.py prepare --archive '$(GPQA_ARCHIVE)' --data-dir '$(GPQA_DATA_DIR)'
+
+bench-verify-gpqa:
+	python3 scripts/benchmark_gpqa.py validate --archive '$(GPQA_ARCHIVE)' --data-dir '$(GPQA_DATA_DIR)'
+
+bench-run-gpqa:
+	python3 scripts/benchmark_gpqa.py run --archive '$(GPQA_ARCHIVE)' --data-dir '$(GPQA_DATA_DIR)' --results-dir '$(GPQA_RESULTS_DIR)' --bench-helper '$(GPQA_BENCH_HELPER)' --variant '$(GPQA_VARIANT)' --repeats '$(GPQA_REPEATS)' $(if $(GPQA_LIMIT),--limit $(GPQA_LIMIT),) --context '$(GPQA_CONTEXT)'
+
+bench-score-gpqa:
+	python3 scripts/benchmark_gpqa.py score --data-dir '$(GPQA_DATA_DIR)' --results-dir '$(GPQA_RESULTS_DIR)' --variant '$(GPQA_VARIANT)' --repeats '$(GPQA_REPEATS)' $(if $(GPQA_LIMIT),--limit $(GPQA_LIMIT),) --context '$(GPQA_CONTEXT)'
 
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
