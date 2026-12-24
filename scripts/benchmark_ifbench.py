@@ -63,8 +63,11 @@ def prepare(data_dir):
 
 
 def read_jsonl(path):
+    path = Path(path)
+    if not path.exists():
+        return []
     rows = []
-    with Path(path).open(encoding="utf-8") as stream:
+    with path.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             if not line.strip():
                 continue

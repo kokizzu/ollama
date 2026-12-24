@@ -1,6 +1,8 @@
+from pathlib import Path
+import tempfile
 import unittest
 
-from benchmark_ifbench import output_paths, score_prompt
+from benchmark_ifbench import output_paths, read_jsonl, score_prompt
 
 
 class PassingVerifier:
@@ -63,6 +65,10 @@ class IFBenchScoringTests(unittest.TestCase):
         self.assertIn("ctx8192", str(short_context[0]))
         self.assertIn("ctx32768", str(long_context[0]))
         self.assertNotEqual(short_context[0], long_context[0])
+
+    def test_missing_jsonl_is_empty_for_first_run(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self.assertEqual(read_jsonl(Path(temp_dir) / "missing.jsonl"), [])
 
 
 if __name__ == "__main__":
