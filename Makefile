@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -10,6 +10,8 @@ OLLAMA_BENCH_CONTEXT ?= 8192
 OLLAMA_BENCH_RESULT_FILES ?=
 OLLAMA_BENCH_MERGED_RESULTS ?= benchmarks/results/rx6600xt-20261220-final.jsonl
 OLLAMA_REMOVE_MODELS ?= qwen3:4b,nanbeige/Nanbeige4.3-3B:q4_k_m
+BENCH_CHECKPOINT_SOURCE ?=
+BENCH_CHECKPOINT_DEST ?=
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -46,6 +48,15 @@ bench-validate-matrix:
 
 bench-test-harness:
 	python3 -m unittest discover -s scripts -p 'test_*.py'
+
+bench-plan-checkpoint-jsonl:
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_checkpoint.py plan '$(BENCH_CHECKPOINT_SOURCE)' '$(BENCH_CHECKPOINT_DEST)'
+
+bench-apply-checkpoint-jsonl:
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_checkpoint.py apply '$(BENCH_CHECKPOINT_SOURCE)' '$(BENCH_CHECKPOINT_DEST)'
+
+bench-update-checkpoint-jsonl:
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_checkpoint.py apply '$(BENCH_CHECKPOINT_SOURCE)' '$(BENCH_CHECKPOINT_DEST)' --replace
 
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
