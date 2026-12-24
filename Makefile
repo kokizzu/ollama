@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -12,6 +12,11 @@ OLLAMA_BENCH_MERGED_RESULTS ?= benchmarks/results/rx6600xt-20261220-final.jsonl
 OLLAMA_REMOVE_MODELS ?= qwen3:4b,nanbeige/Nanbeige4.3-3B:q4_k_m
 BENCH_CHECKPOINT_SOURCE ?=
 BENCH_CHECKPOINT_DEST ?=
+MMLU_PRO_CACHE_ROOT ?= /mnt/team512/discardable/public-benchmark-cache/mmlu-pro-20261224
+MMLU_PRO_DATA_DIR ?= $(MMLU_PRO_CACHE_ROOT)/data
+MMLU_PRO_UV_CACHE_DIR ?= $(MMLU_PRO_CACHE_ROOT)/uv-cache
+MMLU_PRO_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
+MMLU_PRO_MODE ?= thinking
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -57,6 +62,15 @@ bench-apply-checkpoint-jsonl:
 
 bench-update-checkpoint-jsonl:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_checkpoint.py apply '$(BENCH_CHECKPOINT_SOURCE)' '$(BENCH_CHECKPOINT_DEST)' --replace
+
+bench-prepare-mmlu-pro:
+	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py prepare --data-dir '$(MMLU_PRO_DATA_DIR)'
+
+bench-run-mmlu-pro:
+	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py run --mode '$(MMLU_PRO_MODE)' --data-dir '$(MMLU_PRO_DATA_DIR)' --results-dir '$(MMLU_PRO_RESULTS_DIR)'
+
+bench-score-mmlu-pro:
+	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py score --mode '$(MMLU_PRO_MODE)' --data-dir '$(MMLU_PRO_DATA_DIR)' --results-dir '$(MMLU_PRO_RESULTS_DIR)'
 
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run

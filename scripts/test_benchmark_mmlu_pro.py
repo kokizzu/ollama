@@ -1,0 +1,48 @@
+import unittest
+
+from benchmark_mmlu_pro import build_prompt, extract_answer, format_example, question_key
+
+
+class MMLUProPromptTests(unittest.TestCase):
+    def test_format_example_matches_official_format(self):
+        self.assertEqual(
+            format_example("Q?", ["yes", "no"], "A: Because."),
+            "Question: Q?\nOptions: A. yes\nB. no\nAnswer: Because.\n\n",
+        )
+
+    def test_build_prompt_uses_five_subject_demos(self):
+        validation = {
+            "math": [
+                {"question": f"Demo {index}", "options": ["x", "y"], "cot_content": "A: proof"}
+                for index in range(5)
+            ]
+        }
+        row = {
+            "category": "math",
+            "question": "Target?",
+            "options": ["one", "two"],
+        }
+        prompt = build_prompt(row, validation)
+        self.assertEqual(prompt.count("Answer: proof"), 5)
+        self.assertIn("The following are multiple choice questions (with answers) about math.", prompt)
+        self.assertTrue(
+            prompt.endswith(
+                "Question: Target?\nOptions: A. one\nB. two\n"
+                "Answer: Let's think step by step.\n\n"
+            )
+        )
+
+    def test_answer_extraction_uses_official_patterns(self):
+        self.assertEqual(extract_answer("The answer is (C)."), "C")
+        self.assertEqual(extract_answer("Final Answer: E"), "E")
+        self.assertEqual(extract_answer("reasoning mentions A, final is H"), "H")
+        self.assertIsNone(extract_answer("No choice was produced"))
+
+    def test_question_key_is_subject_scoped(self):
+        first = {"category": "math", "question_id": 3}
+        second = {"category": "physics", "question_id": 3}
+        self.assertNotEqual(question_key(first), question_key(second))
+
+
+if __name__ == "__main__":
+    unittest.main()
