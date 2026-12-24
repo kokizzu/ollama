@@ -1,6 +1,6 @@
 import unittest
 
-from benchmark_mmlu_pro import build_prompt, extract_answer, format_example, output_paths, question_key
+from benchmark_mmlu_pro import answer_is_correct, build_prompt, extract_answer, format_example, output_paths, question_key
 
 
 class MMLUProPromptTests(unittest.TestCase):
@@ -50,6 +50,18 @@ class MMLUProPromptTests(unittest.TestCase):
         self.assertIn("ctx8192", str(short_context[0]))
         self.assertIn("ctx32768", str(long_context[0]))
         self.assertNotEqual(short_context[0], long_context[0])
+
+    def test_output_cap_failure_is_incorrect_even_if_letter_matches(self):
+        answer = {"pred": "C", "answer": "C", "error": None}
+        metric = {"finish_reason": "length", "error": None}
+
+        self.assertFalse(answer_is_correct(answer, metric))
+
+    def test_stopped_matching_answer_is_correct(self):
+        answer = {"pred": "C", "answer": "C", "error": None}
+        metric = {"finish_reason": "stop", "error": None}
+
+        self.assertTrue(answer_is_correct(answer, metric))
 
 
 if __name__ == "__main__":

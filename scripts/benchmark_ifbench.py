@@ -113,6 +113,16 @@ def score_prompt(item, response, registry):
     }
 
 
+def response_is_scorable(response_row, metric_row):
+    return bool(
+        response_row
+        and metric_row
+        and not response_row.get("error")
+        and not metric_row.get("error")
+        and metric_row.get("finish_reason") != "length"
+    )
+
+
 def validate_dataset(data_dir):
     try:
         from ifbench import instructions_registry
@@ -336,44 +346,75 @@ def score(data_dir, results_dir, mode, limit=None, context=CONTEXT):
     if limit is not None:
         items = items[:limit]
     responses_path, metrics_path, _ = output_paths(results_dir, mode, context)
-    response_map = {row["key"]: row for row in read_jsonl(responses_path)}
-    metrics = {row["key"]: row for row in read_jsonl(metrics_path)}
+    response_rows = read_jsonl(responses_path)
+    metric_rows = read_jsonl(metrics_path)
+    response_map = {row["key"]: row for row in response_rows}
+    metrics = {row["key"]: row for row in metric_rows}
+    if len(response_map) != len(response_rows) or len(metrics) != len(metric_rows):
+        raise RuntimeError("Duplicate IFBench response or metric keys")
     sample_scores = []
     instruction_passes = []
     latencies = []
     decode_rates = []
     errors = 0
+    capped = 0
+    attempted = 0
+    scored = 0
+    instruction_count = 0
     for item in items:
         row = response_map.get(item["key"])
         metric = metrics.get(item["key"])
-        if row is None or metric is None or row.get("error"):
+        if row is not None and metric is not None:
+            attempted += 1
+        if metric is not None and metric.get("finish_reason") == "length":
+            capped += 1
+        if not response_is_scorable(row, metric):
+            if row is None or metric is None or (row and row.get("error")) or (metric and metric.get("error")):
+                errors += 1
+            sample_scores.append(False)
+            instruction_passes.extend([False] * len(item["instruction_id_list"]))
+            continue
+        try:
+            result = score_prompt(item, row["response"], instructions_registry.INSTRUCTION_DICT)
+        except (KeyError, TypeError, ValueError):
             errors += 1
             sample_scores.append(False)
             instruction_passes.extend([False] * len(item["instruction_id_list"]))
             continue
-        result = score_prompt(item, row["response"], instructions_registry.INSTRUCTION_DICT)
+        scored += 1
+        instruction_count += len(result["instruction_passes"])
         sample_scores.append(result["prompt_pass"])
         instruction_passes.extend(result["instruction_passes"])
         latencies.append(metric["total_s"])
         if metric.get("decode_tok_s") is not None:
             decode_rates.append(metric["decode_tok_s"])
+    complete = (
+        set(response_map) == {item["key"] for item in items}
+        and set(metrics) == {item["key"] for item in items}
+    )
+    passed = sum(sample_scores)
     summary = {
         "benchmark": "IFBench",
         "dataset_revision": IFBENCH_REVISION,
         "mode": mode,
         "context": context,
         "samples_expected": len(items),
-        "samples_scored": len(sample_scores),
+        "samples_attempted": attempted,
+        "samples_scored": scored,
         "errors": errors,
-        "prompt_loose_accuracy": sum(sample_scores) / len(sample_scores) if sample_scores else None,
-        "prompt_passes": sum(sample_scores),
+        "output_cap_failures": capped,
+        "prompt_loose_accuracy": passed / len(sample_scores) if complete and sample_scores else None,
+        "partial_prompt_accuracy": passed / attempted if attempted else None,
+        "prompt_passes": passed,
         "instruction_accuracy": (
-            sum(instruction_passes) / len(instruction_passes) if instruction_passes else None
+            sum(instruction_passes) / len(instruction_passes) if complete and instruction_passes else None
         ),
-        "instructions_scored": len(instruction_passes),
+        "instructions_scored": instruction_count,
+        "instructions_expected": sum(len(item["instruction_id_list"]) for item in items),
         "median_latency_s": statistics.median(latencies) if latencies else None,
         "median_decode_tok_s": statistics.median(decode_rates) if decode_rates else None,
         "output_cap": MAX_TOKENS[mode],
+        "complete": complete,
     }
     print(json.dumps(summary, indent=2))
     return summary

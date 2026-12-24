@@ -107,6 +107,17 @@ def question_key(row):
     return row["category"], int(row["question_id"])
 
 
+def answer_is_correct(answer, metric):
+    return bool(
+        answer
+        and metric
+        and not answer.get("error")
+        and not metric.get("error")
+        and metric.get("finish_reason") != "length"
+        and answer.get("pred") == answer.get("answer")
+    )
+
+
 def read_jsonl(path):
     if not path.exists():
         return []
@@ -336,13 +347,19 @@ def score(data_dir, results_dir, mode, context=CONTEXT):
     observed = {(row["category"], int(row["question_id"])) for row in answers}
     if len(observed) != len(answers):
         raise RuntimeError("Duplicate MMLU-Pro response keys")
+    metric_map = {question_key(row): row for row in metrics}
+    metric_keys = set(metric_map)
+    if len(metric_keys) != len(metrics):
+        raise RuntimeError("Duplicate MMLU-Pro metric keys")
+    complete = observed == expected and metric_keys == expected
     by_category = {}
     for row in answers:
         subject = row["category"]
+        metric = metric_map.get(question_key(row))
         entry = by_category.setdefault(subject, {"correct": 0, "total": 0, "errors": 0})
         entry["total"] += 1
-        entry["correct"] += row.get("pred") == row["answer"]
-        entry["errors"] += row.get("error") is not None
+        entry["correct"] += answer_is_correct(row, metric)
+        entry["errors"] += row.get("error") is not None or (metric is None or metric.get("error") is not None)
     for entry in by_category.values():
         entry["accuracy"] = entry["correct"] / entry["total"] if entry["total"] else None
     result = {
@@ -354,16 +371,26 @@ def score(data_dir, results_dir, mode, context=CONTEXT):
         "responses": len(answers),
         "missing": len(expected - observed),
         "extra": len(observed - expected),
-        "correct": sum(row.get("pred") == row["answer"] for row in answers),
-        "errors": sum(row.get("error") is not None for row in answers),
+        "correct": sum(answer_is_correct(row, metric_map.get(question_key(row))) for row in answers),
+        "errors": sum(
+            row.get("error") is not None
+            or metric_map.get(question_key(row)) is None
+            or metric_map[question_key(row)].get("error") is not None
+            for row in answers
+        ) + len(expected - observed),
+        "output_cap_failures": sum(row.get("finish_reason") == "length" for row in metrics),
+        "partial_accuracy": (
+            sum(answer_is_correct(row, metric_map.get(question_key(row))) for row in answers) / len(answers)
+            if answers else None
+        ),
         "official_accuracy": (
-            sum(row.get("pred") == row["answer"] for row in answers) / len(expected)
-            if expected else None
+            sum(answer_is_correct(row, metric_map.get(question_key(row))) for row in answers) / len(expected)
+            if complete and expected else None
         ),
         "by_category": by_category,
         "metrics_rows": len(metrics),
         "median_request_seconds": statistics.median(row["total_s"] for row in metrics) if metrics else None,
-        "complete": observed == expected and len(metrics) == len(expected),
+        "complete": complete,
     }
     print(json.dumps(result, indent=2))
     return result

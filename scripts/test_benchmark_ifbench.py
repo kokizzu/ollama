@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from benchmark_ifbench import output_paths, read_jsonl, score_prompt
+from benchmark_ifbench import output_paths, read_jsonl, response_is_scorable, score_prompt
 
 
 class PassingVerifier:
@@ -69,6 +69,18 @@ class IFBenchScoringTests(unittest.TestCase):
     def test_missing_jsonl_is_empty_for_first_run(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             self.assertEqual(read_jsonl(Path(temp_dir) / "missing.jsonl"), [])
+
+    def test_output_cap_failure_is_not_scorable(self):
+        response = {"response": "oak", "error": None}
+        metric = {"finish_reason": "length", "error": None}
+
+        self.assertFalse(response_is_scorable(response, metric))
+
+    def test_stopped_output_can_be_scored(self):
+        response = {"response": "oak", "error": None}
+        metric = {"finish_reason": "stop", "error": None}
+
+        self.assertTrue(response_is_scorable(response, metric))
 
 
 if __name__ == "__main__":
