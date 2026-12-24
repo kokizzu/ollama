@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-prepare-ifbench bench-verify-ifbench bench-run-ifbench bench-score-ifbench bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-prepare-ifbench bench-verify-ifbench bench-run-ifbench bench-score-ifbench bench-prepare-longbench-v2 bench-verify-longbench-v2 bench-run-longbench-v2 bench-score-longbench-v2 bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -24,6 +24,13 @@ IFBENCH_UV_CACHE_DIR ?= $(IFBENCH_ROOT)/uv-cache
 IFBENCH_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
 IFBENCH_MODE ?= thinking
 IFBENCH_CONTEXT ?= 8192
+LONGBENCH_ROOT ?= $(CURDIR)/benchmarks/results/longbench-v2-20261224
+LONGBENCH_DATA_DIR ?= $(LONGBENCH_ROOT)/data
+LONGBENCH_TOKENIZER ?= $(LONGBENCH_ROOT)/tokenizer.json
+LONGBENCH_UV_CACHE_DIR ?= $(LONGBENCH_ROOT)/uv-cache
+LONGBENCH_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
+LONGBENCH_MODE ?= no-thinking
+LONGBENCH_CONTEXT ?= 16384
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -90,6 +97,18 @@ bench-run-ifbench:
 
 bench-score-ifbench:
 	UV_CACHE_DIR='$(IFBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with 'ifbench @ git+https://github.com/allenai/IFBench.git@36e538d6c7fd293a810c662db36f2e359f87855d' python3 scripts/benchmark_ifbench.py score --mode '$(IFBENCH_MODE)' --context '$(IFBENCH_CONTEXT)' --data-dir '$(IFBENCH_DATA_DIR)' --results-dir '$(IFBENCH_RESULTS_DIR)'
+
+bench-prepare-longbench-v2:
+	UV_CACHE_DIR='$(LONGBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with tokenizers python3 scripts/benchmark_longbench_v2.py prepare --data-dir '$(LONGBENCH_DATA_DIR)' --tokenizer '$(LONGBENCH_TOKENIZER)'
+
+bench-verify-longbench-v2:
+	UV_CACHE_DIR='$(LONGBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with tokenizers python3 scripts/benchmark_longbench_v2.py validate --data-dir '$(LONGBENCH_DATA_DIR)' --tokenizer '$(LONGBENCH_TOKENIZER)'
+
+bench-run-longbench-v2:
+	UV_CACHE_DIR='$(LONGBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with tokenizers python3 scripts/benchmark_longbench_v2.py run --mode '$(LONGBENCH_MODE)' --context '$(LONGBENCH_CONTEXT)' --data-dir '$(LONGBENCH_DATA_DIR)' --tokenizer '$(LONGBENCH_TOKENIZER)' --results-dir '$(LONGBENCH_RESULTS_DIR)'
+
+bench-score-longbench-v2:
+	UV_CACHE_DIR='$(LONGBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with tokenizers python3 scripts/benchmark_longbench_v2.py score --mode '$(LONGBENCH_MODE)' --context '$(LONGBENCH_CONTEXT)' --data-dir '$(LONGBENCH_DATA_DIR)' --tokenizer '$(LONGBENCH_TOKENIZER)' --results-dir '$(LONGBENCH_RESULTS_DIR)'
 
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run
