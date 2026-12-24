@@ -1,5 +1,5 @@
 # Benchmark and profiling targets
-.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
+.PHONY: bench-plan-baseline bench-plan-fork bench-probe-vulkan bench-probe-vulkan-flash bench-verify-baseline bench-verify-fork-vulkan bench-build-baseline bench-build-baseline-vulkan bench-build-fork-vulkan bench-prepare-models bench-validate-matrix bench-test-harness bench-plan-checkpoint-jsonl bench-apply-checkpoint-jsonl bench-update-checkpoint-jsonl bench-prepare-mmlu-pro bench-run-mmlu-pro bench-score-mmlu-pro bench-prepare-ifbench bench-verify-ifbench bench-run-ifbench bench-score-ifbench bench-run-hardware bench-run-remaining-models bench-plan-remaining-models-schedule bench-schedule-remaining-models bench-verify-remaining-models-schedule bench-diagnose-remaining-models-schedule bench-diagnose-correctness bench-report bench-merge-report bench-final-report bench-open-final-report model-store-plan-remove model-store-remove-reviewed model-store-verify-removal model-store-verify-partials model-store-plan-partial-quarantine model-store-quarantine-partials model-store-rollback-partials test-api-llm-server test-model-renderers
 
 OLLAMA_MODEL_STORE ?= /mnt/team512/.ollama/models
 OLLAMA_MODEL_STORE_RUNNER ?= $(CURDIR)/build/bench/fork-vulkan/ollama
@@ -17,6 +17,13 @@ MMLU_PRO_DATA_DIR ?= $(MMLU_PRO_CACHE_ROOT)/data
 MMLU_PRO_UV_CACHE_DIR ?= $(MMLU_PRO_CACHE_ROOT)/uv-cache
 MMLU_PRO_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
 MMLU_PRO_MODE ?= thinking
+MMLU_PRO_CONTEXT ?= 8192
+IFBENCH_ROOT ?= $(CURDIR)/benchmarks/results/ifbench-20261224
+IFBENCH_DATA_DIR ?= $(IFBENCH_ROOT)/data
+IFBENCH_UV_CACHE_DIR ?= $(IFBENCH_ROOT)/uv-cache
+IFBENCH_RESULTS_DIR ?= $(CURDIR)/benchmarks/results
+IFBENCH_MODE ?= thinking
+IFBENCH_CONTEXT ?= 8192
 
 bench-plan-baseline:
 	sh scripts/bench_ollama.sh plan baseline
@@ -67,10 +74,22 @@ bench-prepare-mmlu-pro:
 	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py prepare --data-dir '$(MMLU_PRO_DATA_DIR)'
 
 bench-run-mmlu-pro:
-	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py run --mode '$(MMLU_PRO_MODE)' --data-dir '$(MMLU_PRO_DATA_DIR)' --results-dir '$(MMLU_PRO_RESULTS_DIR)'
+	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py run --mode '$(MMLU_PRO_MODE)' --context '$(MMLU_PRO_CONTEXT)' --data-dir '$(MMLU_PRO_DATA_DIR)' --results-dir '$(MMLU_PRO_RESULTS_DIR)'
 
 bench-score-mmlu-pro:
-	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py score --mode '$(MMLU_PRO_MODE)' --data-dir '$(MMLU_PRO_DATA_DIR)' --results-dir '$(MMLU_PRO_RESULTS_DIR)'
+	UV_CACHE_DIR='$(MMLU_PRO_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with pyarrow --with 'numpy>=2' python3 scripts/benchmark_mmlu_pro.py score --mode '$(MMLU_PRO_MODE)' --context '$(MMLU_PRO_CONTEXT)' --data-dir '$(MMLU_PRO_DATA_DIR)' --results-dir '$(MMLU_PRO_RESULTS_DIR)'
+
+bench-prepare-ifbench:
+	python3 scripts/benchmark_ifbench.py prepare --data-dir '$(IFBENCH_DATA_DIR)'
+
+bench-verify-ifbench:
+	UV_CACHE_DIR='$(IFBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with 'ifbench @ git+https://github.com/allenai/IFBench.git@36e538d6c7fd293a810c662db36f2e359f87855d' python3 scripts/benchmark_ifbench.py validate --data-dir '$(IFBENCH_DATA_DIR)'
+
+bench-run-ifbench:
+	UV_CACHE_DIR='$(IFBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with 'ifbench @ git+https://github.com/allenai/IFBench.git@36e538d6c7fd293a810c662db36f2e359f87855d' python3 scripts/benchmark_ifbench.py run --mode '$(IFBENCH_MODE)' --context '$(IFBENCH_CONTEXT)' --data-dir '$(IFBENCH_DATA_DIR)' --results-dir '$(IFBENCH_RESULTS_DIR)'
+
+bench-score-ifbench:
+	UV_CACHE_DIR='$(IFBENCH_UV_CACHE_DIR)' uv run --python /usr/bin/python3 --with 'ifbench @ git+https://github.com/allenai/IFBench.git@36e538d6c7fd293a810c662db36f2e359f87855d' python3 scripts/benchmark_ifbench.py score --mode '$(IFBENCH_MODE)' --context '$(IFBENCH_CONTEXT)' --data-dir '$(IFBENCH_DATA_DIR)' --results-dir '$(IFBENCH_RESULTS_DIR)'
 
 bench-run-hardware:
 	python3 scripts/benchmark_matrix.py run

@@ -19,7 +19,7 @@ EVALUATOR_REVISION = "f418b116db00b065c2aea046518d8fcf74d39872"
 MODEL = "qwen3.5-2b-q4-k-m"
 EXPECTED_TEST_ROWS = 12032
 EXPECTED_VALIDATION_ROWS = 70
-CONTEXT = 32768
+CONTEXT = 8192
 MAX_TOKENS = 32768
 TEMPERATURE = 0.1
 TOP_P = 0.95
@@ -191,9 +191,9 @@ def request_completion(url, api_model, prompt):
     }
 
 
-def output_paths(results_dir, mode):
+def output_paths(results_dir, mode, context=CONTEXT):
     results_dir = Path(results_dir)
-    stem = f"rx6600xt-20261224-mmlu-pro-{mode}"
+    stem = f"rx6600xt-20261224-mmlu-pro-{mode}-ctx{context}"
     return (
         results_dir / f"{stem}-responses.jsonl",
         results_dir / f"{stem}-metrics.jsonl",
@@ -232,10 +232,10 @@ def load_bench():
     return module
 
 
-def run(data_dir, results_dir, mode):
+def run(data_dir, results_dir, mode, context=CONTEXT):
     tests, validation = load_data(data_dir)
     rows = [row for group in tests.values() for row in group]
-    response_path, metrics_path, server_path = output_paths(results_dir, mode)
+    response_path, metrics_path, server_path = output_paths(results_dir, mode, context)
     Path(results_dir).mkdir(parents=True, exist_ok=True)
     complete = read_jsonl(response_path)
     done = {(row["category"], int(row["question_id"])) for row in complete}
@@ -247,11 +247,11 @@ def run(data_dir, results_dir, mode):
         flush=True,
     )
     if not todo:
-        return score(data_dir, results_dir, mode)
+        return score(data_dir, results_dir, mode, context)
 
     bench = load_bench()
-    bench.headroom(MODEL, CONTEXT)
-    server = bench.start_server(MODEL, CONTEXT, thinking, False)
+    bench.headroom(MODEL, context)
+    server = bench.start_server(MODEL, context, thinking, False)
     proc, log_file, thread, stop, peak, url, api_model, startup_s, log_path = server
     print(f"server_ready model={api_model} startup_s={startup_s:.2f} log={log_path}", flush=True)
     begun = time.monotonic()
@@ -298,7 +298,7 @@ def run(data_dir, results_dir, mode):
                 "category": row["category"],
                 "prompt_sha256": digest,
                 "sampling": {"temperature": TEMPERATURE, "top_p": TOP_P, "max_tokens": MAX_TOKENS},
-                "context": CONTEXT,
+                "context": context,
                 "mode": mode,
                 "task_seconds": time.monotonic() - question_started,
                 "correct": pred == row["answer"],
@@ -317,20 +317,20 @@ def run(data_dir, results_dir, mode):
                 raise RuntimeError("Benchmark server exited after a request failure; inspect its log before resuming")
     finally:
         stop_result = bench.stop_server(proc, log_file, thread, stop, peak, log_path)
-        write_row(server_path, {"mode": mode, "context": CONTEXT, "startup_s": startup_s, **stop_result})
+        write_row(server_path, {"mode": mode, "context": context, "startup_s": startup_s, **stop_result})
         print(
             f"server_stopped peak_rss={stop_result['peak_rss_bytes']} "
             f"peak_vram={stop_result['peak_device_vram_bytes']} "
             f"gpu_busy={stop_result['peak_gpu_busy_percent']}",
             flush=True,
         )
-    return score(data_dir, results_dir, mode)
+    return score(data_dir, results_dir, mode, context)
 
 
-def score(data_dir, results_dir, mode):
+def score(data_dir, results_dir, mode, context=CONTEXT):
     tests, _ = load_data(data_dir)
     expected = {question_key(row) for group in tests.values() for row in group}
-    response_path, metrics_path, _ = output_paths(results_dir, mode)
+    response_path, metrics_path, _ = output_paths(results_dir, mode, context)
     answers = read_jsonl(response_path)
     metrics = read_jsonl(metrics_path)
     observed = {(row["category"], int(row["question_id"])) for row in answers}
@@ -347,6 +347,7 @@ def score(data_dir, results_dir, mode):
         entry["accuracy"] = entry["correct"] / entry["total"] if entry["total"] else None
     result = {
         "mode": mode,
+        "context": context,
         "dataset_revision": DATASET_REVISION,
         "evaluator_revision": EVALUATOR_REVISION,
         "expected": len(expected),
@@ -373,6 +374,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("prepare", "run", "score"))
     parser.add_argument("--mode", choices=("thinking", "no-thinking"), default="thinking")
+    parser.add_argument("--context", type=int, default=CONTEXT)
     parser.add_argument(
         "--data-dir",
         default=os.environ.get(
@@ -385,9 +387,9 @@ def main():
     if args.command == "prepare":
         prepare(args.data_dir)
     elif args.command == "run":
-        run(args.data_dir, args.results_dir, args.mode)
+        run(args.data_dir, args.results_dir, args.mode, args.context)
     else:
-        score(args.data_dir, args.results_dir, args.mode)
+        score(args.data_dir, args.results_dir, args.mode, args.context)
 
 
 if __name__ == "__main__":

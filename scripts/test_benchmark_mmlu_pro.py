@@ -1,6 +1,6 @@
 import unittest
 
-from benchmark_mmlu_pro import build_prompt, extract_answer, format_example, question_key
+from benchmark_mmlu_pro import build_prompt, extract_answer, format_example, output_paths, question_key
 
 
 class MMLUProPromptTests(unittest.TestCase):
@@ -42,6 +42,14 @@ class MMLUProPromptTests(unittest.TestCase):
         first = {"category": "math", "question_id": 3}
         second = {"category": "physics", "question_id": 3}
         self.assertNotEqual(question_key(first), question_key(second))
+
+    def test_context_is_part_of_result_paths(self):
+        short_context = output_paths("/tmp/results", "no-thinking", 8192)
+        long_context = output_paths("/tmp/results", "no-thinking", 32768)
+
+        self.assertIn("ctx8192", str(short_context[0]))
+        self.assertIn("ctx32768", str(long_context[0]))
+        self.assertNotEqual(short_context[0], long_context[0])
 
 
 if __name__ == "__main__":
